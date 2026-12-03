@@ -121,8 +121,21 @@ public class TcmFileController
         TcmPatient patient = requirePatient(patientId);
         ensurePatientAccessible(patient);
 
+        return visibleFiles(fileService.selectFilesByPatientId(patientId));
+    }
+
+    @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
+    @GetMapping(value = "/patient/{patientId}", headers = "X-List-Preview=first")
+    public Map<String, Object> firstPageByPatient(@PathVariable String patientId)
+    {
+        ensurePatientAccessible(requirePatient(patientId));
+        return ClinicalListFirstPage.read(() -> fileService.selectFilesByPatientId(patientId), this::visibleFiles);
+    }
+
+    private List<Map<String, Object>> visibleFiles(List<TcmPatientFile> files)
+    {
         List<Map<String, Object>> result = new ArrayList<>();
-        for (TcmPatientFile file : fileService.selectFilesByPatientId(patientId))
+        for (TcmPatientFile file : files)
         {
             TcmPatientFile normalized = normalizeManagedFile(file);
             TcmConsultation consultation = StringUtils.isBlank(normalized.getConsultationId())
@@ -410,8 +423,13 @@ public class TcmFileController
 
     private void ensurePatientAccessible(TcmPatient patient)
     {
-        List<TcmConsultation> consultations = consultationService.selectTcmConsultationList(new TcmConsultation());
-        List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(new TcmAppointment());
+        if (PrivacyUtils.isAdmin()) return;
+        TcmConsultation consultQuery = new TcmConsultation();
+        consultQuery.setPatientId(patient.getId());
+        TcmAppointment appointmentQuery = new TcmAppointment();
+        appointmentQuery.setPatientId(patient.getId());
+        List<TcmConsultation> consultations = consultationService.selectTcmConsultationList(consultQuery);
+        List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(appointmentQuery);
         if (!PrivacyUtils.canAccessPatient(patient, consultations, appointments))
         {
             throw new ServiceException("access denied");
@@ -428,8 +446,11 @@ public class TcmFileController
 
     private boolean canAccessConsultation(TcmConsultation consultation)
     {
+        if (PrivacyUtils.isAdmin()) return true;
         TcmPatient patient = requirePatient(consultation.getPatientId());
-        List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(new TcmAppointment());
+        TcmAppointment query = new TcmAppointment();
+        query.setPatientId(patient.getId());
+        List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(query);
         return PrivacyUtils.canAccessConsultation(consultation, patient, appointments);
     }
 

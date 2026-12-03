@@ -135,6 +135,7 @@ public class TcmConsultationServiceImpl implements ITcmConsultationService
         consultation.setVersion(1);
         consultation.setCreateTime(DateUtils.getNowDate());
         JSONObject payload = normalizeConsultationPayload(consultation, parsePayload(consultation.getPayload()));
+        payload.remove("feedback");
         inheritPrescriptionInventoryState(payload, new JSONObject());
         rebuildReservationsForPayload(payload);
         consultation.setPayload(payload.toJSONString());
@@ -184,6 +185,9 @@ public class TcmConsultationServiceImpl implements ITcmConsultationService
                 ? existingDeleted : currentDeletedFiles(incomingPatientId);
         JSONObject existingPayload = normalizeConsultationPayload(existing, parsePayload(existing.getPayload()), existingDeleted);
         JSONObject payload = normalizeConsultationPayload(consultation, parsePayload(consultation.getPayload()), incomingDeleted);
+        // Current feedback is projected from the next visit. Preserve an older manual entry.
+        if (existingPayload.containsKey("feedback")) payload.put("feedback", existingPayload.get("feedback"));
+        else payload.remove("feedback");
         inheritPrescriptionInventoryState(payload, existingPayload);
         ensureDispensedPrescriptionsUnchanged(existingPayload, payload);
         if (hasInventoryRelevantPrescriptionChange(existingPayload, payload))
@@ -1768,7 +1772,7 @@ public class TcmConsultationServiceImpl implements ITcmConsultationService
         // Reservation, payment and lifecycle fields remain server-owned.
         for (String key : java.util.Arrays.asList("appointmentId", "chiefComplaint", "chiefComplaintDuration",
                 "chiefComplaintDescription", "progressOfDisease", "summary", "diff", "differentiation",
-                "acupuncture", "prognosis", "feedback", "previousPrognosisReview", "servicePriceList", "services",
+                "acupuncture", "prognosis", "previousPrognosisReview", "rateForLast", "servicePriceList", "services",
                 "consultationFee", "discountType", "discountValue", "taxable", "includeRxAmount", "add3rdParty",
                 "currency", "comments", "tongueImage", "documents", "historyAndMedication",
                 "historyAndMedicationSnapshot", "historyAndMedicationSourceConsultId", "historyAndMedicationSourceConsultDate"))

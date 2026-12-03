@@ -49,6 +49,11 @@ public class RedisCache
         redisTemplate.opsForValue().set(key, value, timeout, timeUnit);
     }
 
+    public <T> boolean replaceCacheObject(final String key, final T value, final int timeout, final TimeUnit timeUnit)
+    {
+        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfPresent(key, value, timeout, timeUnit));
+    }
+
     /**
      * 设置有效时间
      *

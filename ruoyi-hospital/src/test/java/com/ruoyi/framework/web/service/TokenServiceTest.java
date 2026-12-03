@@ -1,12 +1,19 @@
 package com.ruoyi.framework.web.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import java.util.concurrent.TimeUnit;
+import java.util.UUID;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.serializer.StringRedisSerializer;
+import com.ruoyi.framework.config.FastJson2JsonRedisSerializer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -40,7 +47,7 @@ class TokenServiceTest
 
         assertTrue(user.getLoginTime() >= before);
         assertEquals(TimeUnit.HOURS.toMillis(24), user.getExpireTime() - user.getLoginTime());
-        verify(cache).setCacheObject(eq("login_tokens:acceptance-test-session"), eq(user), eq(1440), eq(TimeUnit.MINUTES));
+        verify(cache).replaceCacheObject(eq("login_tokens:acceptance-test-session"), eq(user), eq(1440), eq(TimeUnit.MINUTES));
     }
 
     @Test
@@ -70,7 +77,44 @@ class TokenServiceTest
         service.verifyToken(user);
 
         assertEquals(TimeUnit.HOURS.toMillis(24), user.getExpireTime() - user.getLoginTime());
-        verify(cache).setCacheObject(eq("login_tokens:acceptance-test-session"), eq(user), eq(1440), eq(TimeUnit.MINUTES));
+        verify(cache).replaceCacheObject(eq("login_tokens:acceptance-test-session"), eq(user), eq(1440), eq(TimeUnit.MINUTES));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "TCM_TEST_REDIS_PORT", matches = "[0-9]+")
+    void delayedRenewalCannotRestoreLoggedOutRedisSession()
+    {
+        LettuceConnectionFactory connections = new LettuceConnectionFactory("127.0.0.1",
+                Integer.parseInt(System.getenv("TCM_TEST_REDIS_PORT")));
+        connections.afterPropertiesSet();
+        String id = "test-" + UUID.randomUUID();
+        String key = "login_tokens:" + id;
+        try
+        {
+            RedisTemplate<String, Object> template = new RedisTemplate<>();
+            template.setConnectionFactory(connections);
+            template.setKeySerializer(new StringRedisSerializer());
+            template.setValueSerializer(new FastJson2JsonRedisSerializer<>(Object.class));
+            template.afterPropertiesSet();
+            RedisCache cache = new RedisCache();
+            cache.redisTemplate = template;
+            TokenService service = configuredService(cache);
+            LoginUser user = new LoginUser();
+            user.setUser(new com.ruoyi.common.core.domain.entity.SysUser(105L));
+            user.setToken(id);
+            user.setExpireTime(System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5));
+            cache.setCacheObject(key, user, 5, TimeUnit.MINUTES);
+            LoginUser delayed = cache.getCacheObject(key);
+            service.verifyToken(user);
+            assertTrue(cache.getExpire(key) > TimeUnit.HOURS.toSeconds(23));
+            service.delLoginUser(id);
+            service.verifyToken(delayed);
+            assertNull(cache.getCacheObject(key));
+        }
+        finally
+        {
+            connections.destroy();
+        }
     }
 
     @AfterEach

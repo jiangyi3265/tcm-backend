@@ -1,6 +1,9 @@
 package com.ruoyi.hospital.controller;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.stream.Collectors;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +27,7 @@ import com.ruoyi.hospital.service.ITcmAppointmentService;
 import com.ruoyi.hospital.service.ITcmConsultationService;
 import com.ruoyi.hospital.service.ITcmPatientService;
 import com.ruoyi.hospital.service.ITcmPdfService;
+import com.ruoyi.hospital.service.TreatmentReviewService;
 import com.ruoyi.hospital.utils.PayloadUtils;
 import com.ruoyi.hospital.utils.PrivacyUtils;
 
@@ -43,6 +47,24 @@ public class TcmConsultationController
     @Autowired
     private ITcmPdfService pdfService;
 
+    @Autowired
+    private TreatmentReviewService treatmentReviewService;
+
+    @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
+    @GetMapping("/patient/{patientId}")
+    public List<Map<String, Object>> patientHistory(@PathVariable String patientId)
+    {
+        return PayloadUtils.flattenConsultations(treatmentReviewService.patientHistory(patientId));
+    }
+
+    @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
+    @GetMapping("/treatment-review")
+    public Map<String, String> treatmentReview(@RequestParam String patientId,
+            @RequestParam(required = false) String id, @RequestParam String date)
+    {
+        return treatmentReviewService.review(patientId, id, date);
+    }
+
     @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
     @GetMapping("")
     public List<Map<String, Object>> list()
@@ -56,6 +78,48 @@ public class TcmConsultationController
         List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(new TcmAppointment());
         return PayloadUtils.flattenConsultations(
                 PrivacyUtils.filterConsultations(allConsultations, patients, appointments));
+    }
+
+    @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
+    @GetMapping(value = "", headers = "X-List-Preview=first")
+    public Map<String, Object> firstPage()
+    {
+        TcmConsultation query = new TcmConsultation();
+        query.getParams().put("firstPage", true);
+        return ClinicalListFirstPage.read(() -> consultationService.selectTcmConsultationList(query), consultations -> {
+            List<String> ids = consultations.stream().map(TcmConsultation::getPatientId)
+                    .distinct().collect(Collectors.toList());
+            TcmPatient patientQuery = new TcmPatient();
+            patientQuery.getParams().put("patientIds", ids);
+            List<TcmPatient> patients = patientService.selectTcmPatientList(patientQuery);
+            List<TcmAppointment> appointments = Collections.emptyList();
+            if (!PrivacyUtils.isAdmin())
+            {
+                TcmAppointment appointmentQuery = new TcmAppointment();
+                appointmentQuery.getParams().put("patientIds", ids);
+                appointments = appointmentService.selectTcmAppointmentList(appointmentQuery);
+                TcmConsultation historyQuery = new TcmConsultation();
+                historyQuery.getParams().put("patientIds", ids);
+                patients = PrivacyUtils.filterPatients(patients,
+                        consultationService.selectTcmConsultationList(historyQuery), appointments);
+            }
+            Map<String, TcmPatient> byId = new HashMap<>();
+            for (TcmPatient patient : patients) byId.put(patient.getId(), patient);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (TcmConsultation consultation : consultations)
+            {
+                TcmPatient patient = byId.get(consultation.getPatientId());
+                if (patient == null || !PrivacyUtils.canViewClinicalConsultation(consultation, patient, appointments)) continue;
+                Map<String, Object> name = PrivacyUtils.hasRole("apprentice")
+                        ? PayloadUtils.flattenPatientSummary(patient) : PayloadUtils.flatten(patient);
+                Map<String, Object> row = PayloadUtils.flatten(consultation);
+                Map<String, Object> patientName = new HashMap<>();
+                for (String field : new String[] { "name", "firstName", "lastName" }) patientName.put(field, name.get(field));
+                row.put("previewPatient", patientName);
+                rows.add(row);
+            }
+            return rows;
+        });
     }
 
     @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")

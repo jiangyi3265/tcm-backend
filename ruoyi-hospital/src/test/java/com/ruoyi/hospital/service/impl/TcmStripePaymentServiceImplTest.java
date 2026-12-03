@@ -11,6 +11,17 @@ import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.List;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpRequest;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestTemplate;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -236,6 +247,35 @@ class TcmStripePaymentServiceImplTest
         org.junit.jupiter.api.Assertions.assertThrows(com.ruoyi.common.exception.ServiceException.class,
                 () -> isolated.getTerminalPaymentStatus("consult-1", "pi_foreign"));
         org.mockito.Mockito.verifyNoInteractions(consultationService, emailService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CAD", "USD"})
+    void terminalSendsInteracOnlyForCanadianCurrency(String currency)
+    {
+        org.mockito.Mockito.lenient().when(settingsService.getStripeWebhookSecret()).thenReturn("");
+        when(settingsService.getStripeSecretKey()).thenReturn("test-only");
+        when(settingsService.getStripeTerminalReaderId()).thenReturn("tmr_test");
+        TcmConsultation consultation = new TcmConsultation();
+        consultation.setId("sample");
+        consultation.setStatus("completed");
+        consultation.setPayload("{\"totalAmount\":12.34,\"currency\":\"" + currency + "\"}");
+        when(consultationService.selectTcmConsultationById("sample")).thenReturn(consultation);
+
+        MockRestServiceServer stripe = MockRestServiceServer.bindTo(
+                (RestTemplate) ReflectionTestUtils.getField(service, "restTemplate")).build();
+        stripe.expect(requestTo("https://api.stripe.com/v1/payment_intents")).andExpect(request -> {
+            String raw = ((MockClientHttpRequest) request).getBodyAsString();
+            List<String> fields = List.of(URLDecoder.decode(raw, StandardCharsets.UTF_8).split("&"));
+            assertTrue(fields.contains("amount=1234"));
+            assertTrue(fields.contains("payment_method_types[]=card_present"));
+            assertEquals("CAD".equals(currency), fields.contains("payment_method_types[]=interac_present"));
+            assertEquals("CAD".equals(currency), fields.contains("capture_method=automatic_async"));
+        }).andRespond(withSuccess("{\"id\":\"pi_sample\",\"currency\":\"" + currency + "\"}", MediaType.APPLICATION_JSON));
+        stripe.expect(requestTo("https://api.stripe.com/v1/terminal/readers/tmr_test/process_payment_intent"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        assertEquals("pi_sample", service.createTerminalPayment("sample").get("paymentIntentId"));
+        stripe.verify();
     }
 
     private String sign(String payload)

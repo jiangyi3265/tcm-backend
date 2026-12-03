@@ -802,10 +802,12 @@ public class TcmAppointmentServiceImpl implements ITcmAppointmentService
         dayResult.put("slots", slots);
         // Public drip selection needs true boundaries, not service-dependent
         // candidate conflict flags. Only anonymous time ranges leave this layer.
+        Set<LocalDateTime> boundaryStarts = new TreeSet<>();
         List<Map<String, Object>> workingBlocks = new ArrayList<>();
         for (TimeRange range : ranges)
         {
             workingBlocks.add(scheduleRange(day.atTime(range.start), day.atTime(range.end)));
+            boundaryStarts.add(day.atTime(range.end).minusMinutes(window.durationMinutes));
         }
         dayResult.put("workingBlocks", workingBlocks);
         List<Map<String, Object>> bookingRanges = new ArrayList<>();
@@ -820,9 +822,29 @@ public class TcmAppointmentServiceImpl implements ITcmAppointmentService
                 LocalDateTime start = parseDateTime(appointment.getStartTime());
                 LocalDateTime end = parseDateTime(appointment.getEndTime());
                 if (isTimeOverlap(day.atStartOfDay(), day.plusDays(1).atStartOfDay(), start, end))
+                {
                     bookingRanges.add(scheduleRange(start, end));
+                    boundaryStarts.add(start.minusMinutes(window.durationMinutes));
+                    boundaryStarts.add(end);
+                }
             }
         dayResult.put("bookingRanges", bookingRanges);
+        // A full hour can fit at 13:30 even when normal starts are on the hour.
+        // Validate just the extra boundary starts using the same room/doctor checks.
+        List<Map<String, Object>> boundarySlots = new ArrayList<>();
+        for (LocalDateTime start : boundaryStarts)
+        {
+            if (!day.equals(start.toLocalDate()) || start.toLocalTime().toSecondOfDay() % (60L * scanStep) == 0) continue;
+            SlotEvaluation evaluation = evaluateServiceSlot(window, practitioner, roomId, start, null, scheduleContext);
+            if (evaluation.available)
+            {
+                Map<String, Object> slot = scheduleRange(start, start.plusMinutes(window.durationMinutes));
+                slot.put("roomId", evaluation.roomId);
+                slot.put("status", "available");
+                boundarySlots.add(slot);
+            }
+        }
+        dayResult.put("dripBoundarySlots", boundarySlots);
         return dayResult;
     }
 

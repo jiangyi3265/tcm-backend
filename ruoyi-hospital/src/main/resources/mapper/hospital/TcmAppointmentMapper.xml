@@ -30,6 +30,10 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     <select id="selectTcmAppointmentList" parameterType="TcmAppointment" resultMap="TcmAppointmentResult">
         <include refid="selectTcmAppointmentVo"/>
         <where>
+            <if test="params.patientIds != null">
+                AND patient_id IN
+                <foreach collection="params.patientIds" item="patientKey" open="(" separator="," close=")">#{patientKey}</foreach>
+            </if>
             <if test="patientId != null">
                 AND patient_id = #{patientId}
             </if>

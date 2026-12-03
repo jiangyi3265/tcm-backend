@@ -291,6 +291,11 @@ public class TcmStripePaymentServiceImpl implements ITcmStripePaymentService
         form.add("amount", String.valueOf(amount));
         form.add("currency", currency);
         form.add("payment_method_types[]", "card_present");
+        if ("cad".equals(currency))
+        {
+            form.add("payment_method_types[]", "interac_present");
+            form.add("capture_method", "automatic_async");
+        }
         form.add("metadata[consultationId]", consultation.getId());
         form.add("metadata[consultationNo]", defaultText(consultation.getConsultationId(), consultation.getId()));
         addInstanceMetadata(form);

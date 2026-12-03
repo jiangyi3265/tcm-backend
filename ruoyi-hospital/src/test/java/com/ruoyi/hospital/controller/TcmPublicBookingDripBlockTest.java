@@ -108,10 +108,10 @@ class TcmPublicBookingDripBlockTest
         assertEquals(Collections.emptyList(), starts("long"));
     }
 
-    @Test void shortInteriorGapCanBeCompletedByNonAdjacentOuterHalfHour()
+    @Test void shortInteriorGapTakesPriorityEvenWhenShorterThanTheReleaseSetting()
     {
         work("10:00", "15:00"); booked("10:30", "11:30"); booked("12:00", "14:00");
-        assertEquals(List.of("10:00", "11:30"), starts("short"));
+        assertEquals(List.of("11:30"), starts("short"));
         assertEquals(List.of("14:00"), starts("long"));
     }
 
@@ -132,14 +132,42 @@ class TcmPublicBookingDripBlockTest
         assertEquals(List.of("10:30"), starts("short"));
     }
 
-    @Test void roomBlockedPartOfInteriorGapDoesNotCountTowardReleaseBudget()
+    @Test void usablePartOfRoomBlockedInteriorStillBeatsAnOuterOpening()
     {
         work("09:00", "16:00"); booked("10:00", "11:00"); booked("13:00", "14:00");
         TcmServiceType type = services.selectTcmServiceTypeByKey("short"); type.setRoomRequired(1);
         TcmRoom room = new TcmRoom(); room.setId("room-1"); room.setIsActive(1); room.setSupportTags("[]");
         when(rooms.selectTcmRoomList(any())).thenReturn(List.of(room));
         TcmAppointment other = booked("11:30", "13:00"); other.setPractitionerId("99"); other.setRoomId("room-1");
-        assertEquals(List.of("09:30", "11:00"), starts("short"));
+        assertEquals(List.of("11:00"), starts("short"));
+    }
+
+    @Test void exactHalfHourAndHourGapsTakePriorityForTheirRespectiveServices()
+    {
+        work("09:30", "16:00");
+        booked("11:00", "11:30"); booked("12:00", "13:00");
+        booked("13:00", "13:30"); booked("14:30", "15:00");
+        services.selectTcmServiceTypeByKey("long").setPractitionerTime("60");
+        for (String minutes : List.of("60", "240"))
+        {
+            setting("publicBookingDripMinutes", minutes);
+            assertEquals(List.of("13:30"), starts("long"));
+            assertEquals(List.of("11:30"), starts("short"));
+        }
+        profile.put("dripEnabled", false);
+        assertFalse(starts("long").contains("13:30"), "Full release retains its configured start interval");
+    }
+
+    @Test void singleRoomBoundarySlotIsOfferedOnlyWhileRoomAvailable()
+    {
+        work("09:00", "17:00");
+        booked("12:00", "13:30"); booked("14:30", "15:00");
+        TcmServiceType type = services.selectTcmServiceTypeByKey("long"); type.setRoomRequired(1);
+        TcmRoom room = new TcmRoom(); room.setId("room-1"); room.setIsActive(1); room.setSupportTags("[]");
+        when(rooms.selectTcmRoomList(any())).thenReturn(List.of(room));
+        assertEquals(List.of("13:30"), starts("long"));
+        TcmAppointment other = booked("13:45", "14:15"); other.setPractitionerId("99"); other.setRoomId("room-1");
+        assertEquals(List.of("11:00", "15:00"), starts("long"));
     }
 
     @Test void disabledDripRetainsAllAvailableSlotsAndDoesNotExposeMetadata()

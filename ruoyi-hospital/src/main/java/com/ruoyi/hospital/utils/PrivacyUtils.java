@@ -440,12 +440,25 @@ public class PrivacyUtils
             TcmPatient patient,
             List<TcmAppointment> appointments)
     {
+        return canAccessConsultation(consultation, patient, appointments, true);
+    }
+
+    /** The clinical chart uses practitioner/internship scope even for users who also work in billing. */
+    public static boolean canViewClinicalConsultation(
+            TcmConsultation consultation, TcmPatient patient, List<TcmAppointment> appointments)
+    {
+        return canAccessConsultation(consultation, patient, appointments, false);
+    }
+
+    private static boolean canAccessConsultation(TcmConsultation consultation, TcmPatient patient,
+            List<TcmAppointment> appointments, boolean includeBillingAccess)
+    {
         if (consultation == null)
         {
             return false;
         }
         if (isAdmin()) return true;
-        if (!isRestrictedClinicalRole()) return true;
+        if (!isRestrictedClinicalRole()) return includeBillingAccess;
 
         String userId = getCurrentUserId();
         if (userId == null) return false;
@@ -457,11 +470,11 @@ public class PrivacyUtils
                     && isWithinWindow(parseLocalDate(consultation.getConsultDate()), internshipWindow);
         }
 
-        if (hasRole("pharmacist") && isPharmacyVisibleConsultation(consultation))
+        if (includeBillingAccess && hasRole("pharmacist") && isPharmacyVisibleConsultation(consultation))
         {
             return true;
         }
-        if (hasRole("cashier") && isCashierVisibleConsultation(consultation))
+        if (includeBillingAccess && hasRole("cashier") && isCashierVisibleConsultation(consultation))
         {
             return true;
         }

@@ -391,6 +391,30 @@ class TcmConsultationServiceImplTest
     }
 
     @Test
+    void chartSaveKeepsHistoricalFeedbackAndAllowsNewPriorReviewAndPrognosis()
+    {
+        JSONObject oldFields = new JSONObject();
+        oldFields.put("feedback", "Original manual feedback");
+        TcmConsultation existing = consultation("review", oldFields);
+        existing.setStatus("draft");
+        JSONObject incomingFields = new JSONObject();
+        incomingFields.put("feedback", "Copied by an old client");
+        incomingFields.put("previousPrognosisReview", "Review of earlier visit");
+        incomingFields.put("prognosis", "Plan for this visit");
+        TcmConsultation incoming = consultation("review", incomingFields);
+        incoming.setStatus("draft");
+        when(consultationMapper.selectTcmConsultationById("review")).thenReturn(existing);
+        when(consultationMapper.updateTcmConsultation(any(TcmConsultation.class))).thenReturn(1);
+
+        service.updateTcmConsultation(incoming, "doctor-1");
+
+        JSONObject persisted = JSON.parseObject(incoming.getPayload());
+        assertEquals("Original manual feedback", persisted.getString("feedback"));
+        assertEquals("Review of earlier visit", persisted.getString("previousPrognosisReview"));
+        assertEquals("Plan for this visit", persisted.getString("prognosis"));
+    }
+
+    @Test
     void updateTcmConsultation_shouldResyncInventoryWhenPrescriptionsChanged()
     {
         TcmConsultation existing = consultation("consult-2", payloadWithPrescription(

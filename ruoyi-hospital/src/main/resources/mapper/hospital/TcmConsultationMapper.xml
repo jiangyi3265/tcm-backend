@@ -29,6 +29,10 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     <select id="selectTcmConsultationList" parameterType="TcmConsultation" resultMap="TcmConsultationResult">
         <include refid="selectTcmConsultationVo"/>
         <where>
+            <if test="params.patientIds != null">
+                AND patient_id IN
+                <foreach collection="params.patientIds" item="patientKey" open="(" separator="," close=")">#{patientKey}</foreach>
+            </if>
             <if test="consultationId != null and consultationId != ''">
                 AND consultation_id = #{consultationId}
             </if>
@@ -54,6 +58,9 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
                 AND deleted_at IS NOT NULL
             </if>
         </where>
+        <if test="params.firstPage == true">
+            order by consult_date desc, create_time desc, id
+        </if>
     </select>
 
     <select id="selectTcmConsultationById" parameterType="String" resultMap="TcmConsultationResult">

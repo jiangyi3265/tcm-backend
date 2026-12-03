@@ -62,7 +62,11 @@ public class TokenService
     public LoginUser getLoginUser(HttpServletRequest request)
     {
         // 获取请求携带的令牌
-        String token = getToken(request);
+        return lookupSession(getToken(request));
+    }
+
+    public LoginUser lookupSession(String token)
+    {
         if (StringUtils.isNotEmpty(token))
         {
             try
@@ -116,7 +120,8 @@ public class TokenService
         String token = IdUtils.fastUUID();
         loginUser.setToken(token);
         setUserAgent(loginUser);
-        refreshToken(loginUser);
+        updateSessionTimes(loginUser);
+        redisCache.setCacheObject(getTokenKey(token), loginUser, expireTime, TimeUnit.MINUTES);
 
         Map<String, Object> claims = new HashMap<>();
         claims.put(Constants.LOGIN_USER_KEY, token);
@@ -147,11 +152,15 @@ public class TokenService
      */
     public void refreshToken(LoginUser loginUser)
     {
+        updateSessionTimes(loginUser);
+        // A request already in flight must not re-create a session deleted by logout.
+        redisCache.replaceCacheObject(getTokenKey(loginUser.getToken()), loginUser, expireTime, TimeUnit.MINUTES);
+    }
+
+    private void updateSessionTimes(LoginUser loginUser)
+    {
         loginUser.setLoginTime(System.currentTimeMillis());
         loginUser.setExpireTime(loginUser.getLoginTime() + expireTime * MILLIS_MINUTE);
-        // 根据uuid将loginUser缓存
-        String userKey = getTokenKey(loginUser.getToken());
-        redisCache.setCacheObject(userKey, loginUser, expireTime, TimeUnit.MINUTES);
     }
 
     /**

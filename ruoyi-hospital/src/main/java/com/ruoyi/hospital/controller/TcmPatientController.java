@@ -93,6 +93,25 @@ public class TcmPatientController
     }
 
     @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
+    @GetMapping(value = "", headers = "X-List-Preview=first")
+    public Map<String, Object> firstPage()
+    {
+        TcmPatient query = new TcmPatient();
+        query.getParams().put("firstPage", true);
+        return ClinicalListFirstPage.read(() -> patientService.selectTcmPatientList(query), patients -> {
+            if (PrivacyUtils.isAdmin()) return flattenPatientsForCurrentRole(patients);
+            List<String> ids = patients.stream().map(TcmPatient::getId).collect(java.util.stream.Collectors.toList());
+            TcmConsultation consultQuery = new TcmConsultation();
+            consultQuery.getParams().put("patientIds", ids);
+            TcmAppointment appointmentQuery = new TcmAppointment();
+            appointmentQuery.getParams().put("patientIds", ids);
+            return flattenPatientsForCurrentRole(PrivacyUtils.filterPatients(patients,
+                    consultationService.selectTcmConsultationList(consultQuery),
+                    appointmentService.selectTcmAppointmentList(appointmentQuery)));
+        });
+    }
+
+    @PreAuthorize("@ss.hasAnyRoles('admin,practitioner,apprentice')")
     @GetMapping("/{id}")
     public Map<String, Object> get(@PathVariable String id)
     {
@@ -393,8 +412,13 @@ public class TcmPatientController
 
     private void ensurePatientAccessible(TcmPatient patient)
     {
-        List<TcmConsultation> consultations = consultationService.selectTcmConsultationList(new TcmConsultation());
-        List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(new TcmAppointment());
+        if (PrivacyUtils.isAdmin()) return;
+        TcmConsultation consultQuery = new TcmConsultation();
+        consultQuery.setPatientId(patient.getId());
+        TcmAppointment appointmentQuery = new TcmAppointment();
+        appointmentQuery.setPatientId(patient.getId());
+        List<TcmConsultation> consultations = consultationService.selectTcmConsultationList(consultQuery);
+        List<TcmAppointment> appointments = appointmentService.selectTcmAppointmentList(appointmentQuery);
         if (!PrivacyUtils.canAccessPatient(patient, consultations, appointments))
         {
             throw new ServiceException("access denied");

@@ -408,6 +408,9 @@ public class TcmPublicBookingController
             for (SlotInfo slot : available) releasedSlots.add(toPublicSlot(slot, practitionerId));
             return releasedSlots;
         }
+        for (SlotInfo slot : toSlotInfos(rawDay.get("dripBoundarySlots")))
+            if ("available".equals(slot.status) && (!day.equals(today) || slot.start.isAfter(now))) available.add(slot);
+        available.sort((left, right) -> left.start.compareTo(right.start));
         List<ReleaseWindow> work = timeRanges(rawDay.get("workingBlocks"));
         List<ReleaseWindow> bookings = timeRanges(rawDay.get("bookingRanges"));
         if (!rawDay.containsKey("workingBlocks"))
@@ -470,27 +473,34 @@ public class TcmPublicBookingController
             return;
         }
         List<SlotInfo> interior = new ArrayList<>();
-        long usableGapMinutes = 0;
+        List<SlotInfo> exactFits = new ArrayList<>();
         for (int index = 1; index < occupied.size(); index++)
         {
             ReleaseWindow gap = new ReleaseWindow(occupied.get(index - 1).end, occupied.get(index).start);
             List<SlotInfo> candidates = candidatesIn(gap, available);
             if (candidates.isEmpty()) continue;
-            usableGapMinutes += availableMinutes(candidates);
+            SlotInfo first = candidates.get(0);
+            if (first.start.equals(gap.start) && first.end.equals(gap.end)) exactFits.add(first);
             addReleased(candidates.get(0), interior, dripMinutes);
             addReleased(candidates.get(candidates.size() - 1), interior, dripMinutes);
         }
-        for (SlotInfo slot : interior) addReleased(slot, selected, dripMinutes);
-        // Fill a fragmented release unit with a nonadjacent outer opening. A
-        // usable interior gap otherwise takes precedence over expanding the day.
-        if (interior.isEmpty() || usableGapMinutes < dripMinutes)
+        if (!interior.isEmpty())
         {
-            List<SlotInfo> before = candidatesIn(new ReleaseWindow(block.start, occupied.get(0).start), available);
-            List<SlotInfo> after = candidatesIn(new ReleaseWindow(occupied.get(occupied.size() - 1).end, block.end), available);
-            if (!before.isEmpty()) addReleased(before.get(before.size() - 1), selected, dripMinutes);
-            long releasedMinutes = selected.stream().mapToLong(slot -> Duration.between(slot.start, slot.end).toMinutes()).sum();
-            if (!after.isEmpty() && (interior.isEmpty() || releasedMinutes < dripMinutes))
-                addReleased(after.get(0), selected, dripMinutes);
+            selected.addAll(exactFits.isEmpty() ? interior : exactFits);
+            return;
+        }
+        LocalDateTime firstStart = occupied.get(0).start;
+        LocalDateTime lastEnd = occupied.get(occupied.size() - 1).end;
+        List<SlotInfo> before = candidatesIn(new ReleaseWindow(block.start, firstStart), available);
+        List<SlotInfo> after = candidatesIn(new ReleaseWindow(lastEnd, block.end), available);
+        SlotInfo previous = before.isEmpty() ? null : before.get(before.size() - 1);
+        if (previous != null && previous.end.equals(firstStart)) addReleased(previous, selected, dripMinutes);
+        if (!after.isEmpty() && after.get(0).start.equals(lastEnd)) addReleased(after.get(0), selected, dripMinutes);
+        if (selected.isEmpty())
+        {
+            // Room occupancy can prevent both adjacent starts. Work back from closing.
+            if (!after.isEmpty()) selected.add(after.get(after.size() - 1));
+            else if (previous != null) selected.add(previous);
         }
     }
 
@@ -500,24 +510,6 @@ public class TcmPublicBookingController
         for (SlotInfo slot : available)
             if (!slot.start.isBefore(window.start) && !slot.end.isAfter(window.end)) candidates.add(slot);
         return candidates;
-    }
-
-    private long availableMinutes(List<SlotInfo> candidates)
-    {
-        long minutes = 0;
-        LocalDateTime start = null;
-        LocalDateTime end = null;
-        for (SlotInfo slot : candidates)
-        {
-            if (end == null || slot.start.isAfter(end))
-            {
-                if (end != null) minutes += Duration.between(start, end).toMinutes();
-                start = slot.start;
-                end = slot.end;
-            }
-            else if (slot.end.isAfter(end)) end = slot.end;
-        }
-        return minutes + (end == null ? 0 : Duration.between(start, end).toMinutes());
     }
 
     private void addReleased(SlotInfo candidate, List<SlotInfo> selected, int dripMinutes)

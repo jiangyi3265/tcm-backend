@@ -170,6 +170,17 @@ class PrivacyUtilsTest
         assertTrue(PrivacyUtils.canAccessPatient(patient, Collections.singletonList(paid)));
     }
 
+    @Test
+    void cashierPractitionerCannotPreviewOtherCliniciansChartsThroughBillingAccess()
+    {
+        setLoginUser(202L, "practitioner", "cashier");
+        TcmPatient patient = patient("patient-6", "another-practitioner");
+        TcmConsultation paid = consultation("paid", "patient-6", "another-practitioner",
+                "2025-03-01", "completed", "paid");
+        assertTrue(PrivacyUtils.canAccessConsultation(paid, patient, Collections.emptyList()));
+        assertFalse(PrivacyUtils.canViewClinicalConsultation(paid, patient, Collections.emptyList()));
+    }
+
     private void setLoginUser(Long userId, String... roleKeys)
     {
         SysUser loginUserEntity = new SysUser();

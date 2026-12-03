@@ -35,6 +35,10 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     <select id="selectTcmPatientList" parameterType="TcmPatient" resultMap="TcmPatientResult">
         <include refid="selectTcmPatientVo"/>
         <where>
+            <if test="params.patientIds != null">
+                AND id IN
+                <foreach collection="params.patientIds" item="patientKey" open="(" separator="," close=")">#{patientKey}</foreach>
+            </if>
             <if test="name != null and name != ''">
                 AND name like concat('%', #{name}, '%')
             </if>
@@ -54,6 +58,9 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
                 AND deleted_at IS NOT NULL
             </if>
         </where>
+        <if test="params.firstPage == true">
+            order by is_active desc, coalesce(nullif(trim(concat_ws(' ', nullif(trim(last_name), ''), nullif(trim(first_name), ''))), ''), name), id
+        </if>
     </select>
 
     <select id="selectTcmPatientById" parameterType="String" resultMap="TcmPatientResult">

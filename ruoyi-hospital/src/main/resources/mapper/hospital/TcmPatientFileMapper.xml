@@ -23,7 +23,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <include refid="selectTcmPatientFileVo"/>
         where patient_id = #{patientId}
           and (file_type is null or file_type != '__deleted__')
-        order by upload_time desc
+        order by upload_time desc, id desc
     </select>
 
     <select id="selectAllTcmPatientFiles" resultMap="TcmPatientFileResult">

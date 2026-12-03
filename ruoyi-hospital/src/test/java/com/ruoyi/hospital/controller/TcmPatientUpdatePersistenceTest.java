@@ -60,6 +60,11 @@ class TcmPatientUpdatePersistenceTest
         insertPatient("person-a", "Alice", "Lee");
         insertPatient("person-b", "Bob", "Lee");
         Configuration config = new Configuration(new Environment("test", new JdbcTransactionFactory(), source));
+        com.github.pagehelper.PageInterceptor paging = new com.github.pagehelper.PageInterceptor();
+        java.util.Properties dialect = new java.util.Properties();
+        dialect.setProperty("helperDialect", "mysql");
+        paging.setProperties(dialect);
+        config.addInterceptor(paging);
         config.getTypeAliasRegistry().registerAlias("TcmPatient", TcmPatient.class);
         String resource = "mapper/hospital/TcmPatientMapper.xml";
         String xml;
@@ -106,6 +111,44 @@ class TcmPatientUpdatePersistenceTest
     {
         SecurityContextHolder.clearContext();
         if (session != null) session.close();
+    }
+
+    @Test
+    void firstPageLimitsTheSqlReadAndContinuesPastInaccessibleRows()
+    {
+        for (int i = 0; i < 70; i++)
+        {
+            String number = String.format("%02d", i);
+            insertPatient(number, "Fixture", number);
+        }
+        jdbc.update("UPDATE tcm_patient SET is_active=1 WHERE id NOT LIKE 'person-%'");
+        Map<String, Object> page = controller.firstPage();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get("rows");
+        assertEquals(20, rows.size());
+        assertEquals("00", rows.get(0).get("id"));
+        assertEquals("19", rows.get(19).get("id"));
+        assertEquals(false, page.get("complete"));
+
+        // Only the last five alphabetically belong to this clinician.
+        jdbc.update("UPDATE tcm_patient SET practitioner_id='101' WHERE id BETWEEN '65' AND '69'");
+        SysRole role = new SysRole();
+        role.setRoleKey("practitioner");
+        SysUser user = new SysUser();
+        user.setUserId(101L);
+        user.setRoles(Collections.singletonList(role));
+        LoginUser login = new LoginUser(user, Collections.emptySet());
+        login.setUserId(101L);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(login, null, Collections.emptyList()));
+        page = controller.firstPage();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> visible = (List<Map<String, Object>>) page.get("rows");
+        assertEquals(5, visible.size());
+        assertEquals("65", visible.get(0).get("id"));
+        assertEquals(true, page.get("complete"));
+        assertFalse(visible.get(0).containsKey("email"));
+        assertEquals(72, mapper.selectTcmPatientList(new TcmPatient()).size(), "pagination cannot leak to the next request");
     }
 
     @Test
