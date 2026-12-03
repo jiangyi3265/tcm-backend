@@ -44,6 +44,64 @@ class RequestTests(unittest.TestCase):
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_order_pairs_count_family_members_once_without_exposing_identifiers(self):
+        rows = [
+            {'first': 'Robin', 'last': 'Gray', 'email': 'other@example.invalid',
+             'email2': ' FAMILY@example.invalid ', 'phone': '2125550101', 'created': '2026-10-01'},
+            {'name': 'Mann Reed', 'email': 'family@example.invalid', 'phone': '2125550101'},
+            {'first': 'Gray', 'last': 'Robin', 'email': 'family@example.invalid',
+             'aliases': ['other@example.invalid'], 'phone': '+12125550101', 'publicBooking': 1,
+             'created': '2026-12-01'},
+        ]
+        result = release.summarize_order_pairs(rows)
+        self.assertEqual(result['oppositeDisplayPairs'], 1)
+        self.assertEqual(result['byNameFieldsEmailPhoneAndPublicBooking'],
+                         {'structured/structured/primaryAndAlias/onlyPlusOnePrefix/publicProfiles1': 1})
+        self.assertEqual(result['sharedByAtLeastThreeNewerPrefixedPublicProfile'],
+                         {'structured/structured/primaryAndAlias': 1})
+        for private in ('Robin', '@', '212555', '2026-'):
+            self.assertNotIn(private, json.dumps(result))
+
+    def test_order_pairs_respect_compound_parts_and_legacy_display(self):
+        rows = [
+            {'name': 'Lynn van Reed', 'email': 'one@example.invalid'},
+            {'first': 'Lynn', 'last': 'van Reed', 'email': 'one@example.invalid'},
+            {'name': 'Kai West', 'aliases': ['two@example.invalid']},
+            {'name': 'West Kai', 'aliases': ['two@example.invalid']},
+            {'first': 'West', 'last': 'Kai', 'email': 'different@example.invalid'},
+            {'first': 'Kai North', 'email': 'two@example.invalid'},
+            {'name': 'Kai North', 'email': 'two@example.invalid'},
+        ]
+        expected = {'displayOnly/structured/bothPrimary/missing/publicProfiles0': 1,
+                    'displayOnly/displayOnly/aliasesOnly/missing/publicProfiles0': 1,
+                    'displayOnly/partial/bothPrimary/missing/publicProfiles0': 1}
+        for ordered in (rows, list(reversed(rows))):
+            result = release.summarize_order_pairs(ordered)
+            self.assertEqual(result['oppositeDisplayPairs'], 3)
+            self.assertEqual(result['byNameFieldsEmailPhoneAndPublicBooking'], expected)
+        self.assertEqual(release.summarize_order_pairs(
+            [{'name': 'North May West', 'email': 'a'}, {'name': 'West May North', 'email': 'a'}]
+        )['oppositeDisplayPairs'], 0)
+
+    def test_order_probe_is_readonly_bounded_and_redacts_failures(self):
+        inputs = [({'name': 'Private Person', 'email': 'test@example.invalid'}, True),
+                  ({'overflow': 1}, False)]
+        for row, available in inputs:
+            encoded = json.dumps(row).encode().hex()
+            with patch.object(release.promotion, 'query', return_value=encoded) as query:
+                report = release.patient_order_diagnostics({})
+            self.assertIs(report['available'], available)
+            sql = query.call_args[0][1]
+            self.assertTrue(sql.strip().startswith('SELECT '))
+            self.assertIn('is_active=1', sql)
+            self.assertIn('LIMIT ' + str(release.MAX_ORDER_PROFILES + 1), sql)
+            self.assertNotIn('Private', json.dumps(report))
+        with patch.object(release.promotion, 'query', side_effect=ValueError('Private secret')):
+            self.assertEqual(release.patient_order_diagnostics({})['reason'], 'query-or-projection-unavailable')
+        with patch.object(release, 'MAX_ORDER_PAIRS', 0), self.assertRaisesRegex(release.Guard, '^pair-bound$'):
+            release.summarize_order_pairs([{'first': 'A', 'last': 'B', 'email': 'e'},
+                                          {'first': 'B', 'last': 'A', 'email': 'e'}])
+
     def test_business_error_marker_has_timestamp_without_message_disclosure(self):
         rows = [json.dumps({'MESSAGE': 'ERROR TCM\u4e1a\u52a1\u5f02\u5e38: Enter a valid email address.',
                             '__REALTIME_TIMESTAMP': '1793354711000000'}),

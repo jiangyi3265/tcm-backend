@@ -115,6 +115,129 @@ def identity_text(value):
     return ' '.join(value.split()).lower() if isinstance(value, str) else ''
 
 
+MAX_ORDER_PROFILES = 20000
+MAX_ORDER_PAIRS = 20000
+
+
+def order_name_forms(row):
+    """Whole given/family fields support compound names. Split free text only for two words."""
+    first, last, full = (identity_text(row.get(key)) for key in ('first', 'last', 'name'))
+    if first and last:
+        visible = first + ' ' + last
+        return 'structured', visible, last + ' ' + first
+    if first or last:
+        visible, shape = first or last, 'partial'
+    else:
+        # The pre-fix patient list rotates the first token of a name-only record.
+        parts = full.split()
+        visible = ' '.join(parts[1:] + parts[:1])
+        shape = 'displayOnly'
+    words = visible.split()
+    return shape, visible, ' '.join(reversed(words)) if len(words) == 2 else ''
+
+
+def order_phone_relation(left, right):
+    left, right = (str(value or '').strip() for value in (left, right))
+    if not left or not right:
+        return 'missing'
+    if left == right:
+        return 'same'
+    if (re.fullmatch(r'[0-9]{10}', left) and right == '+1' + left
+            or re.fullmatch(r'[0-9]{10}', right) and left == '+1' + right):
+        return 'onlyPlusOnePrefix'
+    return 'other'
+
+
+def summarize_order_pairs(rows):
+    require(len(rows) <= MAX_ORDER_PROFILES, 'profile-bound')
+    forms, contacts, aliases_by_address = [], [], {}
+    primary = []
+    for i, row in enumerate(rows):
+        require(isinstance(row, dict) and not row.get('overflow'), 'projection-bound')
+        forms.append(order_name_forms(row))
+        address = lambda value: value.strip().lower() if isinstance(value, str) else ''
+        primary.append(address(row.get('email')))
+        aliases = row.get('aliases')
+        addresses = {address(value) for value in (aliases if isinstance(aliases, list) else [])
+                     + [row.get('email'), row.get('email1'), row.get('email2'), row.get('email3')]}
+        addresses.discard('')
+        require(len(addresses) <= 32, 'alias-bound')
+        contacts.append(addresses)
+        for email in addresses:
+            aliases_by_address[email] = aliases_by_address.get(email, 0) + 1
+
+    # Index only an actual on-screen name. Probe using its opposite order.
+    # Indexing both directions also supports a compound structured name on either side.
+    same, opposite = {}, {}
+    categories, pattern_counts, count = {}, {}, 0
+    for i, (shape, visible, reverse) in enumerate(forms):
+        if not visible:
+            continue
+        peers = set()
+        for email in contacts[i]:
+            peers.update(opposite.get((email, visible), ()))
+            if reverse and reverse != visible:
+                peers.update(same.get((email, reverse), ()))
+        count += len(peers)
+        require(count <= MAX_ORDER_PAIRS, 'pair-bound')
+        for j in peers:
+            jshape, _, _ = forms[j]
+            shared = contacts[i] & contacts[j]
+            relation = ('bothPrimary' if primary[i] == primary[j] and primary[i] in shared
+                        else 'primaryAndAlias' if primary[i] in shared or primary[j] in shared else 'aliasesOnly')
+            phone = order_phone_relation(rows[i].get('phone'), rows[j].get('phone'))
+            public_count = int(bool(rows[i].get('publicBooking'))) + int(bool(rows[j].get('publicBooking')))
+            key = '/'.join(sorted((shape, jshape)) + [relation, phone, 'publicProfiles' + str(public_count)])
+            categories[key] = categories.get(key, 0) + 1
+            # Match the observable screenshot pattern. Dates and identities stay server-local.
+            if phone == 'onlyPlusOnePrefix' and any(aliases_by_address[email] >= 3 for email in shared):
+                prefixed, other = (i, j) if str(rows[i]['phone']).strip().startswith('+1') else (j, i)
+                newer = (rows[prefixed].get('created') or '') > (rows[other].get('created') or '')
+                if rows[prefixed].get('publicBooking') and newer and rows[other].get('created'):
+                    key = '/'.join([forms[other][0], forms[prefixed][0], relation])
+                    pattern_counts[key] = pattern_counts.get(key, 0) + 1
+        for email in contacts[i]:
+            same.setdefault((email, visible), []).append(i)
+            if reverse and reverse != visible:
+                opposite.setdefault((email, reverse), []).append(i)
+    return {'available': True, 'readOnly': True, 'databaseWrites': 0, 'activeProfiles': len(rows),
+            'oppositeDisplayPairs': count, 'byNameFieldsEmailPhoneAndPublicBooking': categories,
+            'sharedByAtLeastThreeNewerPrefixedPublicProfile': pattern_counts,
+            'scope': 'Distinct active pairs with shared listed email and opposite display orders using pre-fix patient-list formatting. Pattern breakdown keys give older/newer name field shapes and the email relationship. Counts cannot identify patients or establish ownership.'}
+
+
+def patient_order_diagnostics(state):
+    # No IDs, full payloads or clinical content are selected. Limit each encoded
+    # projection in SQL as well as the overall profile and pair counts.
+    sql = """
+        SELECT IF(OCTET_LENGTH(r)>4096,HEX('{"overflow":1}'),HEX(r)) FROM (
+          SELECT JSON_OBJECT('first',p.first_name,'last',p.last_name,'name',p.name,
+                 'email',p.email,'aliases',JSON_EXTRACT(j,'$.emails'),
+                 'email1',JSON_EXTRACT(j,'$.email1'),'email2',JSON_EXTRACT(j,'$.email2'),
+                 'email3',JSON_EXTRACT(j,'$.email3'),
+                 'phone',COALESCE(NULLIF(p.phone,''),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(j,'$.mobilePhone')),''),
+                                  JSON_UNQUOTE(JSON_EXTRACT(j,'$.businessPhone'))),
+                 'created',p.create_time,'publicBooking',CAST(EXISTS(
+                   SELECT 1 FROM tcm_appointment a WHERE a.patient_id=p.id AND
+                   LOWER(JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(a.payload),a.payload,'{}'),'$.bookingSource')))='public'
+                 ) AS UNSIGNED)) AS r
+          FROM (SELECT id,name,first_name,last_name,email,phone,create_time,
+                 IF(JSON_VALID(payload),payload,'{}') AS j FROM tcm_patient
+                 WHERE is_active=1 AND COALESCE(deleted_at,'')='' AND COALESCE(merged_into,'')=''
+                 LIMIT %d) p) projected
+    """ % (MAX_ORDER_PROFILES + 1)
+    try:
+        output = promotion.query(state, sql)
+        require(len(output) <= 16 * 1024 * 1024, 'projection-bound')
+        rows = [json.loads(bytes.fromhex(line)) for line in output.splitlines()]
+        return summarize_order_pairs(rows)
+    except Exception as error:
+        reason = str(error) if isinstance(error, Guard) else ''
+        return {'available': False, 'readOnly': True, 'databaseWrites': 0,
+                'reason': reason if reason in {'profile-bound', 'pair-bound', 'projection-bound', 'alias-bound'}
+                else 'query-or-projection-unavailable'}
+
+
 def classify_name_difference(row):
     current = identity_text(row.get('currentName'))
     submitted = identity_text(row.get('submittedName'))
@@ -1409,7 +1532,8 @@ def main():
             if REQUEST['mode'] == 'inspect':
                 result = {'ok': True, 'mode': 'inspect', 'readOnly': True, 'databaseWrites': 0,
                           'backendSha256': REQUEST['expectedBackendSha256'], 'frontendRevision': REQUEST['expectedFrontendRevision'],
-                          'patients': patient_diagnostics(state), 'uploads': upload_diagnostics(state),
+                          'patients': patient_diagnostics(state), 'patientNameOrder': patient_order_diagnostics(state),
+                          'uploads': upload_diagnostics(state),
                           'emailDelivery': email_diagnostics(state),
                           'mailInvoiceIncident': invoice_incident_diagnostics(state)}
             else:
