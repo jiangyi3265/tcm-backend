@@ -21,6 +21,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import com.alibaba.fastjson2.JSONObject;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.hospital.domain.TcmAppointment;
+import com.ruoyi.hospital.domain.TcmClinicSetting;
 import com.ruoyi.hospital.domain.TcmPatient;
 import com.ruoyi.hospital.mapper.TcmAppointmentMapper;
 import com.ruoyi.hospital.mapper.TcmClinicSettingMapper;
@@ -34,6 +35,8 @@ class TcmAppointmentPublicCancellationTransactionTest
     private TcmAppointmentMapper mapper;
     private TcmAppointmentNotificationServiceImpl service;
     private ITcmEmailService email;
+    private TcmClinicSettingMapper settings;
+    private String appointmentStart = "2026-11-10 09:00:00";
     private final AtomicBoolean failPreparation = new AtomicBoolean();
     private boolean cancellationWasTransactional;
 
@@ -83,7 +86,8 @@ class TcmAppointmentPublicCancellationTransactionTest
         ReflectionTestUtils.setField(service, "branchService", mock(ITcmBranchService.class));
         ReflectionTestUtils.setField(service, "roomService", mock(ITcmRoomService.class));
         ReflectionTestUtils.setField(service, "serviceTypeService", mock(ITcmServiceTypeService.class));
-        ReflectionTestUtils.setField(service, "clinicSettingMapper", mock(TcmClinicSettingMapper.class));
+        settings = mock(TcmClinicSettingMapper.class);
+        ReflectionTestUtils.setField(service, "clinicSettingMapper", settings);
         ReflectionTestUtils.setField(service, "userMapper", mock(SysUserMapper.class));
         ReflectionTestUtils.setField(service, "publicAppBaseUrl", "https://test.invalid");
         ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-11-09T16:00:00Z"), ZoneId.of("America/Toronto")));
@@ -131,12 +135,48 @@ class TcmAppointmentPublicCancellationTransactionTest
                 : service.cancelByManageToken("manage", "patient_public");
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void noonAllowsExactlyTwoHoursAndBlocksOneHourOnBothPublicLinks(boolean intake)
+    {
+        setTime("2026-11-27T17:00:00Z"); // Toronto noon
+        appointmentStart = "2026-11-27 13:00:00";
+        assertEquals(false, service.getManageInfo("manage").get("canCancel"));
+        assertThrows(ServiceException.class, () -> cancel(intake));
+        assertEquals("booked", current().getStatus());
+        verifyNoInteractions(email);
+        appointmentStart = "2026-11-27 14:00:00";
+        assertEquals(true, service.getManageInfo("manage").get("canCancel"));
+        assertEquals(0L, service.getManageInfo("manage").get("cancelWindowRemainingMs"));
+        assertEquals("cancelled", cancel(intake).getStatus());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void cancellationUsesCurrentTimeAndConfiguredLeadAtCommit(boolean intake)
+    {
+        TcmClinicSetting setting = new TcmClinicSetting();
+        setting.setSettingValue("3");
+        when(settings.selectSettingByKey("publicBookingLeadHours")).thenReturn(setting);
+        appointmentStart = "2026-11-27 15:00:00";
+        setTime("2026-11-27T17:00:00Z");
+        assertEquals(3, service.getManageInfo("manage").get("publicBookingLeadHours"));
+        assertEquals(true, service.getManageInfo("manage").get("canCancel"));
+        setTime("2026-11-27T17:00:00.001Z");
+        assertTrue(assertThrows(ServiceException.class, () -> cancel(intake)).getMessage().contains("3 hours"));
+        assertEquals("booked", current().getStatus());
+        verifyNoInteractions(email);
+    }
+
+    private void setTime(String instant)
+    {
+        ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse(instant), ZoneId.of("America/Toronto")));
+    }
+
     private TcmAppointment current()
     {
         return jdbc.queryForObject("SELECT status,intake_token,payload FROM appointments WHERE id='appointment'", (rs, index) -> {
             TcmAppointment appointment = new TcmAppointment(); appointment.setId("appointment"); appointment.setPatientId("patient");
             appointment.setStatus(rs.getString(1)); appointment.setIntakeToken(rs.getString(2)); appointment.setPayload(rs.getString(3));
-            appointment.setServiceType("acupuncture"); appointment.setStartTime("2026-11-10 09:00:00"); appointment.setEndTime("2026-11-10 09:30:00");
+            appointment.setServiceType("acupuncture"); appointment.setStartTime(appointmentStart); appointment.setEndTime("2026-11-10 09:30:00");
             return appointment;
         });
     }

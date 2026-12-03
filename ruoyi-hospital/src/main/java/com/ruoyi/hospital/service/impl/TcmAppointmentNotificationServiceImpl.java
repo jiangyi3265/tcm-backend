@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -51,6 +52,7 @@ import com.ruoyi.hospital.service.ITcmPatientService;
 import com.ruoyi.hospital.service.ITcmRoomService;
 import com.ruoyi.hospital.service.ITcmServiceTypeService;
 import com.ruoyi.hospital.util.EmailAddressValidator;
+import com.ruoyi.hospital.util.PublicBookingNotice;
 import com.ruoyi.system.mapper.SysUserMapper;
 
 @Service
@@ -214,7 +216,7 @@ public class TcmAppointmentNotificationServiceImpl implements ITcmAppointmentNot
         result.put("endTime", appointment.getEndTime());
         result.put("clinicName", resolveClinicName(branch));
         result.put("clinicAddress", resolveClinicAddress(branch));
-        result.put("canCancel", canCancelPublicly(appointment));
+        result.putAll(publicCancellationInfo(appointment));
         return result;
     }
 
@@ -370,9 +372,18 @@ public class TcmAppointmentNotificationServiceImpl implements ITcmAppointmentNot
         {
             return appointment;
         }
-        if (!canCancelPublicly(appointment))
+        int hours = PublicBookingNotice.hours(clinicSettingMapper);
+        LocalDateTime start = parseDateTime(appointment.getStartTime());
+        if (!cancellableStatus(appointment) || start == null)
         {
-            throw new ServiceException("当前预约不可取消");
+            throw new ServiceException("This appointment cannot be cancelled online. Please contact the clinic.");
+        }
+        if (!PublicBookingNotice.allowed(start, hours, clock.instant()))
+        {
+            throw new ServiceException(hours > 0
+                    ? "Online cancellation requires at least " + hours + (hours == 1 ? " hour" : " hours")
+                            + " of notice. Please contact the clinic."
+                    : "Online cancellation closes when your appointment starts. Please contact the clinic.");
         }
         TcmAppointment before = snapshotAppointment(appointment);
         JSONObject payload = parsePayload(appointment.getPayload());
@@ -1100,19 +1111,27 @@ public class TcmAppointmentNotificationServiceImpl implements ITcmAppointmentNot
                 && !"time_block".equals(normalize(appointment.getServiceType()));
     }
 
-    private boolean canCancelPublicly(TcmAppointment appointment)
+    private boolean cancellableStatus(TcmAppointment appointment)
     {
-        if (appointment == null)
-        {
-            return false;
-        }
         String status = normalize(appointment.getStatus());
-        if ("cancelled".equals(status) || "completed".equals(status))
-        {
-            return false;
-        }
+        return !"cancelled".equals(status) && !"completed".equals(status);
+    }
+
+    @Override
+    public Map<String, Object> publicCancellationInfo(TcmAppointment appointment)
+    {
+        int hours = PublicBookingNotice.hours(clinicSettingMapper);
         LocalDateTime start = parseDateTime(appointment.getStartTime());
-        return start == null || start.isAfter(LocalDateTime.now(clock));
+        Instant now = clock.instant();
+        boolean allowed = cancellableStatus(appointment) && start != null && PublicBookingNotice.allowed(start, hours, now);
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("canCancel", allowed);
+        info.put("publicBookingLeadHours", hours);
+        if (allowed)
+        {
+            info.put("cancelWindowRemainingMs", Duration.between(now, PublicBookingNotice.deadline(start, hours)).toMillis());
+        }
+        return info;
     }
 
     private TcmAppointment requireAppointmentByManageToken(String token)

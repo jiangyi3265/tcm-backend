@@ -59,6 +59,44 @@ class TcmPublicBookingDripBlockTest
         setting("publicBookingAdvanceDays", "30"); setting("publicBookingDripWindowDays", "14"); setting("publicBookingDripMinutes", "60");
     }
 
+    @Test void leadTimeFiltersScheduleAndAvailabilityBeforeRankingByDrip()
+    {
+        ZoneId clinic = ZoneId.of("America/Toronto");
+        Instant noon = day.atTime(12, 0).atZone(clinic).toInstant();
+        ReflectionTestUtils.setField(controller, "clock", Clock.fixed(noon, clinic));
+        work("09:00", "17:00");
+        booked("12:30", "13:30");
+        booked("14:30", "15:00");
+        // The 13:30 full-hour boundary would be the preferred drip opening without notice.
+        assertEquals(List.of("15:00"), starts("long"));
+        profile.put("dripEnabled", false);
+        Map<String,Object> all = controller.schedule(day.toString(), null, "short", null, null);
+        assertEquals(noon.toEpochMilli(), all.get("serverTimeMs"));
+        assertEquals(2, ((Map<?,?>) all.get("publicBooking")).get("leadHours"));
+        List<String> starts = startsFrom(all);
+        assertEquals("14:00", starts.get(0));
+        Map<String,Object> availability = controller.availability(day.toString(), "short", "42", null);
+        Map<?,?> first = (Map<?,?>) ((List<?>) availability.get("slots")).get(0);
+        assertEquals("14:00", first.get("time"));
+        assertEquals(noon.toEpochMilli(), first.get("bookingCutoffMs"));
+        // Staff scheduling uses the underlying service even during the notice window.
+        List<Map<String,Object>> workDays = days(service.getWeeklySchedule(day.toString(), "short", "42", null));
+        Map<String,Object> staffDay = workDays.stream().filter(d -> day.toString().equals(d.get("date"))).findFirst().orElseThrow();
+        assertTrue(((List<?>) staffDay.get("slots")).stream().map(v -> (Map<?,?>) v)
+                .anyMatch(s -> "available".equals(s.get("status")) && (day+" 12:00:00").equals(s.get("startTime"))));
+    }
+
+    @Test void changedLeadTimeAppliesAcrossMidnight()
+    {
+        ZoneId clinic = ZoneId.of("America/Toronto");
+        Instant previousNight = day.minusDays(1).atTime(23, 0).atZone(clinic).toInstant();
+        ReflectionTestUtils.setField(controller, "clock", Clock.fixed(previousNight, clinic));
+        setting("publicBookingLeadHours", "12");
+        profile.put("dripEnabled", false);
+        work("09:00", "12:00");
+        assertEquals(List.of("11:00", "11:30"), starts("short"));
+    }
+
     @Test void emptySplitDayReleasesBottomOfEveryBlock()
     {
         work("09:00", "12:00", "14:00", "18:00");

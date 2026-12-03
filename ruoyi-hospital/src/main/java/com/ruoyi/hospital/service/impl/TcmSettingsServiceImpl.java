@@ -2,7 +2,6 @@ package com.ruoyi.hospital.service.impl;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import com.alibaba.fastjson2.JSON;
+import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.StringUtils;
 import com.ruoyi.hospital.domain.TcmClinicSetting;
 import com.ruoyi.hospital.domain.TcmPriceList;
@@ -21,6 +21,7 @@ import com.ruoyi.hospital.mapper.TcmRoomMapper;
 import com.ruoyi.hospital.mapper.TcmServiceTypeMapper;
 import com.ruoyi.hospital.service.ITcmSettingsService;
 import com.ruoyi.hospital.util.EmailTemplateRegistry;
+import com.ruoyi.hospital.util.PublicBookingNotice;
 import com.ruoyi.hospital.utils.PayloadUtils;
 
 /**
@@ -93,21 +94,7 @@ public class TcmSettingsServiceImpl implements ITcmSettingsService
     @Override
     public Map<String, Object> getBundle()
     {
-        Map<String, Object> bundle = new LinkedHashMap<>();
-
-        // Flatten clinic settings into top-level keys with proper types
-        List<TcmClinicSetting> settingList = settingMapper.selectAllSettings();
-        for (TcmClinicSetting setting : settingList)
-        {
-            String key = setting.getSettingKey();
-            if (STRIPE_STORAGE_KEYS.contains(key) || "deepseekApiKey".equals(key) || key.startsWith("inventoryInvoice:") || TcmSmtpSettingsService.isPrivateSetting(key))
-            {
-                continue;
-            }
-            bundle.put(key, parseSettingValue(key, setting.getSettingValue()));
-        }
-        bundle.put("emailTemplates", EmailTemplateRegistry.normalize(bundle.get("emailTemplates")));
-        bundle.put("stripeSettings", getStripeSettings());
+        Map<String, Object> bundle = readBaseSettings();
 
         // Rooms: convert isActive Integer to boolean
         List<TcmRoom> rooms = roomMapper.selectTcmRoomList(new TcmRoom());
@@ -141,7 +128,22 @@ public class TcmSettingsServiceImpl implements ITcmSettingsService
     public Map<String, Object> updateBaseSettings(Map<String, Object> data)
     {
         if (data.keySet().stream().anyMatch(TcmSmtpSettingsService::isPrivateSetting))
-            throw new com.ruoyi.common.exception.ServiceException("Use the SMTP settings endpoint");
+            throw new ServiceException("Use the SMTP settings endpoint");
+        if (data.containsKey(PublicBookingNotice.KEY))
+        {
+            int hours;
+            try
+            {
+                hours = Integer.parseInt(String.valueOf(data.get(PublicBookingNotice.KEY)).trim());
+            }
+            catch (NumberFormatException ex)
+            {
+                hours = -1;
+            }
+            if (hours < 0 || hours > PublicBookingNotice.MAX_HOURS)
+                throw new ServiceException("Minimum notice must be a whole number from 0 to "
+                        + PublicBookingNotice.MAX_HOURS + " hours.");
+        }
         for (Map.Entry<String, Object> entry : data.entrySet())
         {
             String key = entry.getKey();
@@ -162,17 +164,22 @@ public class TcmSettingsServiceImpl implements ITcmSettingsService
             }
         }
 
-        // Return updated settings with proper types (与 getBundle 保持一致)
-        List<TcmClinicSetting> settingList = settingMapper.selectAllSettings();
-        Map<String, Object> settingsMap = new HashMap<>();
-        for (TcmClinicSetting setting : settingList)
+        return readBaseSettings();
+    }
+
+    private Map<String, Object> readBaseSettings()
+    {
+        Map<String, Object> settingsMap = new LinkedHashMap<>();
+        settingsMap.put(PublicBookingNotice.KEY, PublicBookingNotice.DEFAULT_HOURS);
+        for (TcmClinicSetting setting : settingMapper.selectAllSettings())
         {
             String key = setting.getSettingKey();
             if (STRIPE_STORAGE_KEYS.contains(key) || "deepseekApiKey".equals(key) || key.startsWith("inventoryInvoice:") || TcmSmtpSettingsService.isPrivateSetting(key))
             {
                 continue;
             }
-            settingsMap.put(key, parseSettingValue(key, setting.getSettingValue()));
+            settingsMap.put(key, PublicBookingNotice.KEY.equals(key)
+                    ? PublicBookingNotice.settingHours(setting) : parseSettingValue(key, setting.getSettingValue()));
         }
         settingsMap.put("emailTemplates", EmailTemplateRegistry.normalize(settingsMap.get("emailTemplates")));
         settingsMap.put("stripeSettings", getStripeSettings());

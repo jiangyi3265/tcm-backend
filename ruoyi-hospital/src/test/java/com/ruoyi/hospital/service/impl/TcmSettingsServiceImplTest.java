@@ -1,15 +1,18 @@
 package com.ruoyi.hospital.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +21,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.hospital.domain.TcmClinicSetting;
 import com.ruoyi.hospital.mapper.TcmClinicSettingMapper;
 import com.ruoyi.hospital.mapper.TcmPriceListMapper;
@@ -53,6 +57,37 @@ class TcmSettingsServiceImplTest
         lenient().when(roomMapper.selectTcmRoomList(any())).thenReturn(Collections.emptyList());
         lenient().when(serviceTypeMapper.selectTcmServiceTypeList(any())).thenReturn(Collections.emptyList());
         lenient().when(priceListMapper.selectTcmPriceListList(any())).thenReturn(Collections.emptyList());
+    }
+
+    @Test
+    void noticeDefaultsToTwoHoursAndSavingZeroPersistsTheOverride()
+    {
+        String key = "publicBookingLeadHours";
+        when(settingMapper.selectAllSettings()).thenReturn(Collections.emptyList());
+        assertEquals(2, service.getBundle().get(key));
+
+        TcmClinicSetting saved = setting(key, "4");
+        when(settingMapper.selectAllSettings()).thenReturn(Collections.singletonList(saved));
+        when(settingMapper.selectSettingByKey(any())).thenAnswer(call ->
+                key.equals(call.getArgument(0)) ? saved : null);
+        assertEquals(4, service.getBundle().get(key));
+        assertEquals(0, service.updateBaseSettings(Collections.singletonMap(key, 0)).get(key));
+        assertEquals("0", saved.getSettingValue());
+        verify(settingMapper).updateSetting(saved);
+        assertEquals(0, service.getBundle().get(key));
+    }
+
+    @Test
+    void invalidNoticeRejectsTheWholeSettingsRequestBeforeWriting()
+    {
+        Map<String, Object> changes = new LinkedHashMap<>();
+        changes.put("clinicName", "Fixture");
+        for (Object invalid : Arrays.asList(null, "", -1, 1.5, 2161, "invalid"))
+        {
+            changes.put("publicBookingLeadHours", invalid);
+            assertThrows(ServiceException.class, () -> service.updateBaseSettings(changes));
+        }
+        verifyNoInteractions(settingMapper);
     }
 
     @Test

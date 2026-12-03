@@ -1,13 +1,18 @@
 package com.ruoyi.hospital.controller;
 
 import com.ruoyi.hospital.util.BookingNameConfirmation;
+import com.ruoyi.hospital.util.PublicBookingNotice;
 
+import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -52,7 +57,7 @@ import com.ruoyi.system.mapper.SysUserMapper;
 @RequestMapping("/api/public-booking")
 public class TcmPublicBookingController
 {
-    private static final ZoneId CLINIC_ZONE = ZoneId.of("America/Toronto");
+    private Clock clock = Clock.system(PublicBookingNotice.CLINIC_ZONE);
     private static final DateTimeFormatter MYSQL_DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter TIME_LABEL = DateTimeFormatter.ofPattern("HH:mm");
     private static final int DEFAULT_PUBLIC_ADVANCE_DAYS = 15;
@@ -91,7 +96,7 @@ public class TcmPublicBookingController
     public Map<String, Object> options()
     {
         PublicBookingSettings settings = loadPublicBookingSettings();
-        LocalDate today = LocalDate.now(CLINIC_ZONE);
+        LocalDate today = LocalDate.now(clock);
         LocalDate publicWindowEnd = today.plusDays(settings.advanceDays - 1L);
         Map<String, Object> result = new LinkedHashMap<>();
         List<Map<String, Object>> services = new ArrayList<>();
@@ -139,6 +144,8 @@ public class TcmPublicBookingController
         result.put("practitionerBusyMinutes", schedule.get("practitionerBusyMinutes"));
         result.put("publicWindowStart", schedule.get("publicWindowStart"));
         result.put("publicWindowEnd", schedule.get("publicWindowEnd"));
+        result.put("serverTimeMs", schedule.get("serverTimeMs"));
+        result.put("publicBooking", schedule.get("publicBooking"));
         result.put("slots", matchedDay != null ? toMapList(matchedDay.get("slots")) : new ArrayList<>());
         return result;
     }
@@ -181,6 +188,17 @@ public class TcmPublicBookingController
     private Map<String, Object> createBooking(Map<String, Object> body, String patientName, String firstName,
             String lastName, String phone, String email, Map<String, Object> intakeSummary)
     {
+        LocalDateTime start = parseBookingTime(trim(body.get("startTime")));
+        if (start == null) throw new ServiceException("Enter a valid appointment start time.");
+        int leadHours = PublicBookingNotice.hours(clinicSettingMapper);
+        requireBookingNotice(start, leadHours);
+        body.put("startTime", formatDateTime(start));
+        if (body.get("endTime") != null)
+        {
+            LocalDateTime end = parseBookingTime(trim(body.get("endTime")));
+            if (end == null) throw new ServiceException("Enter a valid appointment end time.");
+            body.put("endTime", formatDateTime(end));
+        }
         TcmPatient patient = findOrCreatePatient(patientName, firstName, lastName, phone, email);
         body.put("patientName", patient.getName());
         TcmAppointment appointment = PayloadUtils.toAppointment(body);
@@ -195,12 +213,23 @@ public class TcmPublicBookingController
             patientService.updateTcmPatient(patient);
         }
         patientService.savePublicBookingIntakeSummary(patient.getId(), created.getId(), intakeSummary);
+        // A lock wait during the write can take a previously available start past its deadline.
+        requireBookingNotice(start, leadHours);
         appointmentNotificationService.handleAppointmentCreated(created);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("appointment", PayloadUtils.flatten(created));
         result.put("patientId", patient.getId());
         return result;
+    }
+
+    private void requireBookingNotice(LocalDateTime start, int leadHours)
+    {
+        if (!PublicBookingNotice.allowed(start, leadHours, clock.instant()))
+        {
+            throw new ServiceException(leadHours == 0 ? "Select a future appointment time."
+                    : "Please book at least " + leadHours + (leadHours == 1 ? " hour" : " hours") + " in advance.");
+        }
     }
 
     @GetMapping("/manage/{token}")
@@ -239,7 +268,8 @@ public class TcmPublicBookingController
         }
 
         PublicBookingSettings settings = loadPublicBookingSettings();
-        LocalDate today = LocalDate.now(CLINIC_ZONE);
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, PublicBookingNotice.CLINIC_ZONE);
         LocalDate publicWindowEnd = today.plusDays(settings.advanceDays - 1L);
         LocalDate normalizedWeekStart = anchorDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         List<Map<String, Object>> practitioners = filterPractitionersForService(buildPractitioners(), serviceType);
@@ -253,6 +283,7 @@ public class TcmPublicBookingController
         result.put("publicWindowStart", today.toString());
         result.put("publicWindowEnd", publicWindowEnd.toString());
         result.put("publicBooking", flattenPublicBookingSettings(settings));
+        result.put("serverTimeMs", now.toEpochMilli());
 
         if (practitionerId != null && !practitionerId.trim().isEmpty())
         {
@@ -269,7 +300,7 @@ public class TcmPublicBookingController
                     toMapList(rawSchedule.get("days")),
                     normalizedWeekStart,
                     settings,
-                    today,
+                    now,
                     publicWindowEnd,
                     practitionerId,
                     slotStepMinutes,
@@ -326,7 +357,7 @@ public class TcmPublicBookingController
                     toMapList(practitionerSchedule.get("days")),
                     normalizedWeekStart,
                     settings,
-                    today,
+                    now,
                     publicWindowEnd,
                     currentPractitionerId,
                     practitionerStep,
@@ -343,12 +374,13 @@ public class TcmPublicBookingController
             List<Map<String, Object>> rawDays,
             LocalDate normalizedWeekStart,
             PublicBookingSettings settings,
-            LocalDate today,
+            Instant now,
             LocalDate publicWindowEnd,
             String practitionerId,
             int slotStepMinutes,
             boolean dripEnabled)
     {
+        LocalDate today = LocalDate.ofInstant(now, PublicBookingNotice.CLINIC_ZONE);
         Map<LocalDate, Map<String, Object>> weekDays = initPublicWeek(normalizedWeekStart);
         for (Map<String, Object> rawDay : rawDays)
         {
@@ -367,6 +399,7 @@ public class TcmPublicBookingController
                     slotInfos,
                     rawDay,
                     settings,
+                    now,
                     today,
                     publicWindowEnd,
                     day,
@@ -384,6 +417,7 @@ public class TcmPublicBookingController
             List<SlotInfo> slotInfos,
             Map<String, Object> rawDay,
             PublicBookingSettings settings,
+            Instant now,
             LocalDate today,
             LocalDate publicWindowEnd,
             LocalDate day,
@@ -398,18 +432,17 @@ public class TcmPublicBookingController
         }
 
         boolean applyDrip = dripEnabled && shouldApplyDrip(day, settings, today);
-        LocalDateTime now = LocalDateTime.now(CLINIC_ZONE);
         int resolvedStep = Math.max(MIN_RELEASE_MINUTES, slotStepMinutes);
         List<SlotInfo> available = new ArrayList<>();
         for (SlotInfo slot : slotInfos)
-            if ("available".equals(slot.status) && (!day.equals(today) || slot.start.isAfter(now))) available.add(slot);
+            if ("available".equals(slot.status) && PublicBookingNotice.allowed(slot.start, settings.leadHours, now)) available.add(slot);
         if (!applyDrip)
         {
-            for (SlotInfo slot : available) releasedSlots.add(toPublicSlot(slot, practitionerId));
+            for (SlotInfo slot : available) releasedSlots.add(toPublicSlot(slot, practitionerId, settings.leadHours));
             return releasedSlots;
         }
         for (SlotInfo slot : toSlotInfos(rawDay.get("dripBoundarySlots")))
-            if ("available".equals(slot.status) && (!day.equals(today) || slot.start.isAfter(now))) available.add(slot);
+            if ("available".equals(slot.status) && PublicBookingNotice.allowed(slot.start, settings.leadHours, now)) available.add(slot);
         available.sort((left, right) -> left.start.compareTo(right.start));
         List<ReleaseWindow> work = timeRanges(rawDay.get("workingBlocks"));
         List<ReleaseWindow> bookings = timeRanges(rawDay.get("bookingRanges"));
@@ -433,7 +466,7 @@ public class TcmPublicBookingController
                 if (selected.stream().noneMatch(existing -> existing.start.equals(slot.start))) selected.add(slot);
         }
         selected.sort((left, right) -> left.start.compareTo(right.start));
-        for (SlotInfo slot : selected) releasedSlots.add(toPublicSlot(slot, practitionerId));
+        for (SlotInfo slot : selected) releasedSlots.add(toPublicSlot(slot, practitionerId, settings.leadHours));
         return releasedSlots;
     }
 
@@ -569,12 +602,13 @@ public class TcmPublicBookingController
         return blocks;
     }
 
-    private Map<String, Object> toPublicSlot(SlotInfo slot, String practitionerId)
+    private Map<String, Object> toPublicSlot(SlotInfo slot, String practitionerId, int leadHours)
     {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("time", slot.start.toLocalTime().format(TIME_LABEL));
         result.put("date", slot.start.toLocalDate().toString());
         result.put("startTime", formatDateTime(slot.start));
+        result.put("bookingCutoffMs", PublicBookingNotice.deadline(slot.start, leadHours).toEpochMilli());
         result.put("endTime", formatDateTime(slot.end));
         result.put("available", true);
         result.put("status", "available");
@@ -810,7 +844,8 @@ public class TcmPublicBookingController
         return new PublicBookingSettings(
                 resolveSettingInt("publicBookingAdvanceDays", DEFAULT_PUBLIC_ADVANCE_DAYS, 1),
                 resolveSettingInt("publicBookingDripWindowDays", DEFAULT_PUBLIC_DRIP_WINDOW_DAYS, 1),
-                resolveSettingInt("publicBookingDripMinutes", DEFAULT_PUBLIC_DRIP_MINUTES, MIN_RELEASE_MINUTES));
+                resolveSettingInt("publicBookingDripMinutes", DEFAULT_PUBLIC_DRIP_MINUTES, MIN_RELEASE_MINUTES),
+                PublicBookingNotice.hours(clinicSettingMapper));
     }
 
     private int resolveSettingInt(String key, int fallback, int minimum)
@@ -836,6 +871,7 @@ public class TcmPublicBookingController
         result.put("advanceDays", settings.advanceDays);
         result.put("dripWindowDays", settings.dripWindowDays);
         result.put("dripMinutes", settings.dripMinutes);
+        result.put("leadHours", settings.leadHours);
         return result;
     }
 
@@ -1186,6 +1222,23 @@ public class TcmPublicBookingController
         }
     }
 
+    private LocalDateTime parseBookingTime(String value)
+    {
+        if (value == null) return null;
+        try
+        {
+            TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(value.replace(' ', 'T'),
+                    ZonedDateTime::from, LocalDateTime::from);
+            if (parsed instanceof ZonedDateTime)
+                return ((ZonedDateTime) parsed).withZoneSameInstant(PublicBookingNotice.CLINIC_ZONE).toLocalDateTime();
+            return (LocalDateTime) parsed;
+        }
+        catch (DateTimeParseException e)
+        {
+            return null;
+        }
+    }
+
     private LocalDateTime parseDateTime(String value)
     {
         if (value == null || value.trim().isEmpty())
@@ -1264,12 +1317,14 @@ public class TcmPublicBookingController
         private final int advanceDays;
         private final int dripWindowDays;
         private final int dripMinutes;
+        private final int leadHours;
 
-        private PublicBookingSettings(int advanceDays, int dripWindowDays, int dripMinutes)
+        private PublicBookingSettings(int advanceDays, int dripWindowDays, int dripMinutes, int leadHours)
         {
             this.advanceDays = advanceDays;
             this.dripWindowDays = dripWindowDays;
             this.dripMinutes = dripMinutes;
+            this.leadHours = leadHours;
         }
     }
 

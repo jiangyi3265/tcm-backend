@@ -86,12 +86,47 @@ class TcmPublicBookingTransactionTest
                 .when(notifications).handleAppointmentCreated(any());
 
         TcmPublicBookingController target = new TcmPublicBookingController();
+        PublicBookingTestTransactions.useDefaultNoticeBeforeFixtureDates(target);
         ReflectionTestUtils.setField(target, "patientService", patients);
         ReflectionTestUtils.setField(target, "patientMapper", patientMapper);
         ReflectionTestUtils.setField(target, "appointmentService", appointments);
         ReflectionTestUtils.setField(target, "appointmentNotificationService", notifications);
         ReflectionTestUtils.setField(target, "transactionManager", new DataSourceTransactionManager(source));
         controller = target;
+    }
+
+    @Test void bookingCutoffAppliesAtSubmissionAndRollsBackPatientCreation()
+    {
+        // This fixed clock is noon in Toronto on January 1.
+        ReflectionTestUtils.setField(controller, "clock", java.time.Clock.fixed(
+                java.time.Instant.parse("2026-01-01T17:00:00Z"), com.ruoyi.hospital.util.PublicBookingNotice.CLINIC_ZONE));
+        Map<String, Object> body = request("boundary", "5550101");
+        body.put("startTime", "2026-01-01T18:59:59Z");
+        body.put("endTime", "2026-01-01T19:30:00Z");
+        assertTrue(assertThrows(ServiceException.class, () -> controller.create(body)).getMessage().contains("2 hours"));
+        assertEquals(0, count("patients"));
+        assertEquals(0, count("appointments"));
+        verifyNoInteractions(notifications);
+        body.put("startTime", "2026-01-01T19:00:00Z");
+        controller.create(body);
+        verify(appointments).insertTcmAppointment(argThat(a -> "2026-01-01 14:00:00".equals(a.getStartTime())));
+        assertEquals(1, count("appointments"));
+    }
+
+    @Test void crossingNoticeDeadlineWhileWritingRollsBackBeforeNotification()
+    {
+        java.time.Clock clock = mock(java.time.Clock.class);
+        java.time.Instant noon = java.time.Instant.parse("2026-01-01T17:00:00Z");
+        when(clock.instant()).thenReturn(noon, noon.plusMillis(1));
+        ReflectionTestUtils.setField(controller, "clock", clock);
+        Map<String, Object> body = request("locked", "5550101");
+        body.put("startTime", "2026-01-01 14:00:00");
+        body.put("endTime", "2026-01-01 14:30:00");
+        assertTrue(assertThrows(ServiceException.class, () -> controller.create(body)).getMessage().contains("2 hours"));
+        verify(appointments).insertTcmAppointment(any());
+        assertEquals(0, count("patients"));
+        assertEquals(0, count("appointments"));
+        verifyNoInteractions(notifications);
     }
 
     @Test void unavailableSlotDoesNotLeaveANewPatient()

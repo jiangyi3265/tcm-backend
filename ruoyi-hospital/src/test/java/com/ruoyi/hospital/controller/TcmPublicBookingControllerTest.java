@@ -302,6 +302,7 @@ class TcmPublicBookingControllerTest
     @Test
     void create_shouldTriggerAppointmentCreatedNotification()
     {
+        PublicBookingTestTransactions.useDefaultNoticeBeforeFixtureDates(controller);
         TcmPatient patient = new TcmPatient();
         patient.setId("patient-1");
         patient.setIsActive(1);

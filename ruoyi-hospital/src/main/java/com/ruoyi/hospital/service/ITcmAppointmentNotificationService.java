@@ -39,6 +39,8 @@ public interface ITcmAppointmentNotificationService
      */
     Map<String, Object> getManageInfo(String token);
 
+    Map<String, Object> publicCancellationInfo(TcmAppointment appointment);
+
     /**
      * 通过公开管理令牌取消预约
      *

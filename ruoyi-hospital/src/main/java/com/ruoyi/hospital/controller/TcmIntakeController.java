@@ -57,6 +57,7 @@ public class TcmIntakeController
             putPatientInfo(result, patient);
             result.put("serviceType", appt.getServiceType());
             result.put("startTime", appt.getStartTime());
+            result.putAll(appointmentNotificationService.publicCancellationInfo(appt));
             result.put("intakeSubmitted", appt.getIntakeSubmitted() != null && appt.getIntakeSubmitted() == 1);
             result.put("clinicName", normalizeClinicName(settings.get("clinicName")));
             result.put("clinicAddress", settings.getOrDefault("clinicAddress", ""));

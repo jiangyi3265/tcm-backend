@@ -277,6 +277,7 @@ class TcmAppointmentTransactionTest
         };
         ReflectionTestUtils.setField(controller, "transactionManager", gatedManager);
         TcmPublicBookingController publicController = new TcmPublicBookingController();
+        PublicBookingTestTransactions.useDefaultNoticeBeforeFixtureDates(publicController);
         ReflectionTestUtils.setField(publicController, "transactionManager", gatedManager);
         ReflectionTestUtils.setField(publicController, "patientService", patients);
         ReflectionTestUtils.setField(publicController, "patientMapper", patientMapper);

@@ -46,6 +46,7 @@ class TcmPublicBookingIdentityTest
     void setUp()
     {
         controller = new TcmPublicBookingController();
+        PublicBookingTestTransactions.useDefaultNoticeBeforeFixtureDates(controller);
         ReflectionTestUtils.setField(controller, "patientMapper", patientMapper);
         when(patientMapper.selectTcmPatientByIdForUpdate(anyString())).thenAnswer(call -> copy(patients.get(call.getArgument(0))));
         ReflectionTestUtils.setField(controller, "transactionManager", PublicBookingTestTransactions.withoutResources());
