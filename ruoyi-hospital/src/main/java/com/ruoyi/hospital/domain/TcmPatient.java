@@ -85,6 +85,13 @@ public class TcmPatient extends BaseEntity
         return name;
     }
 
+    public static String displayName(String firstName, String lastName)
+    {
+        String first = firstName == null ? "" : firstName.trim();
+        String last = lastName == null ? "" : lastName.trim();
+        return (first + " " + last).trim();
+    }
+
     public void setFirstName(String firstName)
     {
         this.firstName = firstName;

@@ -23,6 +23,10 @@ import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.hospital.domain.TcmAppointment;
 import com.ruoyi.hospital.domain.TcmPatient;
 import com.ruoyi.hospital.mapper.TcmPatientMapper;
+import com.ruoyi.hospital.mapper.TcmAppointmentMapper;
+import com.ruoyi.hospital.mapper.TcmConsultationMapper;
+import com.ruoyi.hospital.service.ITcmPatientFileService;
+import com.ruoyi.hospital.service.impl.TcmPatientServiceImpl;
 import com.ruoyi.hospital.service.ITcmAppointmentNotificationService;
 import com.ruoyi.hospital.service.ITcmAppointmentService;
 import com.ruoyi.hospital.service.ITcmPatientService;
@@ -89,9 +93,10 @@ class TcmPublicBookingIdentityTest
         assertNotEquals(bob, child);
         assertEquals(alice, aliceAgain);
         assertEquals(3, patients.size());
-        assertEquals("Lee Alice", patients.get(alice).getName());
-        assertEquals("Lee Bob", patients.get(bob).getName());
-        assertEquals("Lee Charlie", patients.get(child).getName());
+        assertEquals("Alice Lee", patients.get(alice).getName());
+        assertEquals("Bob Lee", patients.get(bob).getName());
+        assertEquals("Charlie Lee", patients.get(child).getName());
+        assertEquals("Alice Lee", JSON.parseObject(appointments.get("alice-first").getPayload()).getString("patientName"));
         assertEquals(1, patients.get(alice).getConsentSigned());
         assertEquals("alice-only-token", patients.get(alice).getConsentToken());
         assertTrue(patients.get(alice).getPayload().contains("Alice only"));
@@ -188,6 +193,102 @@ class TcmPublicBookingIdentityTest
             assertEquals("legacy", book(displayName, "Alice", "Lee", "family@example.test", "5550100"));
             assertEquals(1, patients.size());
         }
+    }
+
+    @Test
+    void returnsToPartialImportWithMatchingFullNameAndVisiblePrimaryEmail()
+    {
+        String shared = "family@example.test";
+        String original = book("initial", "Robin", "Riley", shared, "5550100");
+        String relative = book("family", "Avery", "Brown", shared, "5550100");
+        TcmPatient imported = patients.get(original);
+        imported.setName("Riley Robin");
+        imported.setLastName(null);
+        imported.setEmail(null);
+        imported.setPayload("{\"emails\":[\"Family@Example.test\"]}");
+        assertEquals(original, book("repeat", "Robin", "Riley", shared, "+15550100"));
+        assertEquals("Robin Riley", patients.get(original).getName());
+        assertEquals("Riley", patients.get(original).getLastName());
+        assertEquals("Avery Brown", patients.get(relative).getName());
+        assertEquals(2, patients.size());
+
+        assertNotEquals(original, book("inverse", "Riley", "Robin", shared, "+15550100"));
+    }
+
+    @Test
+    void exactFieldsOutrankLegacyDisplayButConflictingOrAmbiguousFieldsDoNotMatch()
+    {
+        String original = book("initial", "Sasha", "Lee", "family@example.test", "5550100");
+        TcmPatient displayOnly = copy(patients.get(original));
+        displayOnly.setId("display-only");
+        displayOnly.setFirstName(null);
+        displayOnly.setLastName(null);
+        patients.put(displayOnly.getId(), displayOnly);
+        assertEquals(original, book("repeat", "Sasha", "Lee", "family@example.test", "5550100"));
+        patients.remove(original);
+        displayOnly.setFirstName("Lee");
+        assertNotEquals(displayOnly.getId(), book("partial-conflict", "Sasha", "Lee", "family@example.test", "5550100"));
+    }
+
+    @Test
+    void legacyFullNameOnlyClientRetainsExistingIdentityAndCanonicalSnapshot()
+    {
+        String id = book("original", "Avery", "Lane", "family@example.test", "5550100");
+        assertEquals(id, book("old-client", null, null, "family@example.test", "5550100", "Lane Avery"));
+        assertEquals("Avery Lane", patients.get(id).getName());
+        assertEquals("Avery Lane", JSON.parseObject(appointments.get("old-client").getPayload()).getString("patientName"));
+    }
+
+    @Test
+    void reversedNameCanReturnOnlyAfterAnExplicitMergeAndKeepsTheClinicsChosenName()
+    {
+        String email = "family@example.test";
+        String keep = book("first", "Alex", "Lane", email, "5550100");
+        String source = book("reverse", "Lane", "Alex", email, "5550100");
+        assertNotEquals(keep, source);
+        String relative = book("relative", "Sam", "Lane", email, "5550100");
+        patients.get(keep).setName("Stale historical name");
+
+        TcmPatientServiceImpl clinic = new TcmPatientServiceImpl();
+        ReflectionTestUtils.setField(clinic, "tcmPatientMapper", patientMapper);
+        ReflectionTestUtils.setField(clinic, "tcmAppointmentMapper", mock(TcmAppointmentMapper.class));
+        ReflectionTestUtils.setField(clinic, "tcmConsultationMapper", mock(TcmConsultationMapper.class));
+        ReflectionTestUtils.setField(clinic, "patientFileService", mock(ITcmPatientFileService.class));
+        when(patientMapper.updateTcmPatient(any())).thenAnswer(call -> {
+            TcmPatient row = call.getArgument(0);
+            patients.put(row.getId(), copy(row));
+            return 1;
+        });
+        clinic.mergeTcmPatients(keep, source);
+        assertEquals(keep, book("return", "Lane", "Alex", email, "+15550100"));
+        assertEquals("Alex", patients.get(keep).getFirstName());
+        assertEquals("Lane", patients.get(keep).getLastName());
+        assertEquals("Alex Lane", patients.get(keep).getName());
+        assertEquals("Alex Lane", JSON.parseObject(appointments.get("return").getPayload()).getString("patientName"));
+        assertEquals("Lane", JSON.parseObject(appointments.get("return").getPayload()).getString("firstName"));
+        assertEquals("Sam Lane", patients.get(relative).getName());
+        assertEquals(3, patients.size());
+
+        // A newly registered person with that precise ordering still wins over the alias.
+        TcmPatient exact = copy(patients.get(keep));
+        exact.setId("other"); exact.setFirstName("Lane"); exact.setLastName("Alex");
+        patients.put(exact.getId(), exact);
+        assertEquals("other", book("another", "Lane", "Alex", email, "5550100"));
+        patients.remove("other");
+        // An incomplete historical namesake and a confirmed alternate order
+        // conflict: neither chart is a safe choice for the incoming appointment.
+        TcmPatient legacy = copy(patients.get(keep));
+        legacy.setId("legacy"); legacy.setFirstName(null); legacy.setLastName(null);
+        patients.put(legacy.getId(), legacy);
+        String ambiguous = book("ambiguous", "Lane", "Alex", email, "5550100");
+        assertNotEquals(keep, ambiguous);
+        assertNotEquals(legacy.getId(), ambiguous);
+        assertEquals("Alex Lane", patients.get(keep).getName());
+        patients.remove(ambiguous);
+        patients.remove(legacy.getId());
+        // Changing the address invalidates the confirmation, even if names are unchanged.
+        patients.get(keep).setEmail("changed@example.test");
+        assertNotEquals(keep, book("changed-address", "Lane", "Alex", "changed@example.test", "5550100"));
     }
 
     @Test
@@ -308,10 +409,16 @@ class TcmPublicBookingIdentityTest
 
     private String book(String id, String first, String last, String email, String phone)
     {
+        return book(id, first, last, email, phone, last + " " + first);
+    }
+
+    private String book(String id, String first, String last, String email, String phone, String displayName)
+    {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", id);
         body.put("firstName", first);
         body.put("lastName", last);
+        body.put("patientName", displayName);
         body.put("email", email);
         body.put("phone", phone);
         body.put("practitionerId", "doctor-1");

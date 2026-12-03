@@ -1,5 +1,7 @@
 package com.ruoyi.hospital.controller;
 
+import com.ruoyi.hospital.util.BookingNameConfirmation;
+
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -180,6 +182,7 @@ public class TcmPublicBookingController
             String lastName, String phone, String email, Map<String, Object> intakeSummary)
     {
         TcmPatient patient = findOrCreatePatient(patientName, firstName, lastName, phone, email);
+        body.put("patientName", patient.getName());
         TcmAppointment appointment = PayloadUtils.toAppointment(body);
         appointment.setPatientId(patient.getId());
         appointment.setStatus("booked");
@@ -895,19 +898,12 @@ public class TcmPublicBookingController
 
     private String resolvePatientName(String firstName, String lastName, String patientName)
     {
-        String joined = joinName(firstName, lastName);
-        if (joined != null && !joined.isEmpty())
+        String joined = TcmPatient.displayName(firstName, lastName);
+        if (!joined.isEmpty())
         {
             return joined;
         }
         return requireText(patientName, "patientName");
-    }
-
-    private String joinName(String firstName, String lastName)
-    {
-        String first = firstName != null ? firstName.trim() : "";
-        String last = lastName != null ? lastName.trim() : "";
-        return (last + " " + first).trim();
     }
 
     // The production application has one controller instance. Keep lookup and insert together
@@ -915,27 +911,27 @@ public class TcmPublicBookingController
     private synchronized TcmPatient findOrCreatePatient(String patientName, String firstName, String lastName, String phone, String email)
     {
         TcmPatient match = null;
+        NameMatch best = NameMatch.NONE;
         for (TcmPatient patient : patientService.selectTcmPatientList(new TcmPatient()))
         {
             if (patient == null || hasText(patient.getDeletedAt()) || hasText(patient.getMergedInto())
-                    || Integer.valueOf(0).equals(patient.getIsActive())
-                    || !matchesPatientName(patient, patientName, firstName, lastName))
+                    || Integer.valueOf(0).equals(patient.getIsActive()))
             {
                 continue;
             }
             // Retain compatibility with old phone-only booking clients. A supplied email
             // must never be bypassed by a shared household phone number.
-            boolean sameContact = matchesPatientContact(patient, phone, email);
-            if (sameContact)
+            NameMatch strength = matchPatientName(patient, patientName, firstName, lastName, email);
+            if (strength == NameMatch.NONE || !matchesPatientContact(patient, phone, email)) continue;
+            if (strength.priority > best.priority)
             {
-                // Historical duplicate profiles may have different clinical histories.
-                // Accept the booking in a new profile instead of choosing one arbitrarily.
-                if (match != null)
-                {
-                    match = null;
-                    break;
-                }
+                best = strength;
                 match = patient;
+            }
+            else if (strength.priority == best.priority)
+            {
+                // Two equally strong identities may have separate clinical histories.
+                match = null;
             }
         }
         if (match != null)
@@ -943,10 +939,15 @@ public class TcmPublicBookingController
             TcmPatient current = patientMapper.selectTcmPatientByIdForUpdate(match.getId());
             if (current == null || hasText(current.getDeletedAt()) || hasText(current.getMergedInto())
                     || !Integer.valueOf(1).equals(current.getIsActive())
-                    || !matchesPatientName(current, patientName, firstName, lastName)
+                    || matchPatientName(current, patientName, firstName, lastName, email) != best
                     || !matchesPatientContact(current, phone, email))
             {
                 throw new ServiceException("Patient profile changed; please retry the booking.");
+            }
+            if (best == NameMatch.CONFIRMED_REVERSE)
+            {
+                String canonicalName = TcmPatient.displayName(current.getFirstName(), current.getLastName());
+                return mergePatientContact(current, canonicalName, current.getFirstName(), current.getLastName(), phone, email);
             }
             return mergePatientContact(current, patientName, firstName, lastName, phone, email);
         }
@@ -972,32 +973,68 @@ public class TcmPublicBookingController
 
     private boolean matchesPatientContact(TcmPatient patient, String phone, String email)
     {
-        return (hasText(email) && email.equalsIgnoreCase(trim(patient.getEmail())))
-                || (!hasText(email) && !hasText(patient.getEmail())
-                    && hasText(phone) && phone.equals(trim(patient.getPhone())));
+        String primary = trim(patient.getEmail());
+        if (!hasText(primary))
+        {
+            // Older imports may only have the primary address shown in the patients list.
+            List<String> emails = sanitizeStringList(parseProfile(patient.getPayload()).get("emails"));
+            if (!emails.isEmpty()) primary = emails.get(0);
+        }
+        return hasText(email) ? email.equalsIgnoreCase(primary)
+                : !hasText(primary) && hasText(phone) && phone.equals(trim(patient.getPhone()));
     }
 
-    private boolean matchesPatientName(TcmPatient patient, String patientName, String firstName, String lastName)
+    private enum NameMatch
     {
-        if (hasText(patient.getFirstName()) || hasText(patient.getLastName()))
+        NONE(0), CONFIRMED_REVERSE(1), LEGACY(1), STRUCTURED(2);
+
+        final int priority;
+
+        NameMatch(int priority)
         {
-            if (hasText(firstName) || hasText(lastName))
-            {
-                return normalizedName(firstName).equals(normalizedName(patient.getFirstName()))
-                        && normalizedName(lastName).equals(normalizedName(patient.getLastName()));
-            }
-            return normalizedName(patientName).equals(normalizedName(joinName(patient.getFirstName(), patient.getLastName())));
+            this.priority = priority;
         }
-        // Older imports contain only a full name, in either display order.
-        String existing = normalizedName(patient.getName());
-        return !existing.isEmpty() && (existing.equals(normalizedName(patientName))
-                || (hasText(firstName) && hasText(lastName)
-                    && existing.equals(normalizedName(firstName + " " + lastName))));
+    }
+
+    private NameMatch matchPatientName(TcmPatient patient, String patientName, String firstName, String lastName, String email)
+    {
+        String storedFirst = normalizedName(patient.getFirstName());
+        String storedLast = normalizedName(patient.getLastName());
+        String first = normalizedName(firstName);
+        String last = normalizedName(lastName);
+        if (first.isEmpty() && last.isEmpty())
+        {
+            // Legacy clients without named fields submitted surname first.
+            if (!storedFirst.isEmpty() || !storedLast.isEmpty())
+            {
+                return normalizedName(patientName).equals((storedLast + " " + storedFirst).trim())
+                        ? NameMatch.LEGACY : NameMatch.NONE;
+            }
+            return normalizedName(patientName).equals(normalizedName(patient.getName())) ? NameMatch.LEGACY : NameMatch.NONE;
+        }
+        // A known name part must agree in its own position, even in a household
+        // with the same email and phone. Never silently swap structured fields.
+        if ((!storedFirst.isEmpty() && !storedFirst.equals(first))
+                || (!storedLast.isEmpty() && !storedLast.equals(last)))
+        {
+            if (BookingNameConfirmation.reversed(patient, first, last, email)
+                    && BookingNameConfirmation.fingerprint(patient).equals(parseProfile(patient.getPayload()).get(BookingNameConfirmation.KEY)))
+                return NameMatch.CONFIRMED_REVERSE;
+            return NameMatch.NONE;
+        }
+        if (storedFirst.equals(first) && storedLast.equals(last))
+        {
+            return NameMatch.STRUCTURED;
+        }
+        // A legacy import with missing parts must also match the whole display name.
+        String storedName = normalizedName(patient.getName());
+        return !storedName.isEmpty() && (storedName.equals((first + " " + last).trim())
+                || storedName.equals((last + " " + first).trim())) ? NameMatch.LEGACY : NameMatch.NONE;
     }
 
     private String normalizedName(String name)
     {
-        return name == null ? "" : name.replaceAll("[\\p{Z}\\s]+", " ").trim().toLowerCase(java.util.Locale.ROOT);
+        return BookingNameConfirmation.normalizedName(name);
     }
 
     private boolean hasText(String value)
@@ -1008,6 +1045,10 @@ public class TcmPublicBookingController
     private TcmPatient mergePatientContact(TcmPatient patient, String patientName, String firstName, String lastName, String phone, String email)
     {
         boolean changed = false;
+        if (!hasText(firstName) && !hasText(lastName) && hasText(patient.getFirstName()) && hasText(patient.getLastName()))
+        {
+            patientName = TcmPatient.displayName(patient.getFirstName(), patient.getLastName());
+        }
         if (patientName != null && !patientName.equals(trim(patient.getName())))
         {
             patient.setName(patientName);
@@ -1035,7 +1076,7 @@ public class TcmPublicBookingController
         }
         JSONObject payload = parseProfile(patient.getPayload());
         List<String> emails = sanitizeStringList(payload.get("emails"));
-        if (email != null && !email.isEmpty() && !emails.contains(email))
+        if (hasText(email) && emails.stream().noneMatch(email::equalsIgnoreCase))
         {
             emails.add(email);
             payload.put("emails", emails);
@@ -1075,7 +1116,8 @@ public class TcmPublicBookingController
     {
         try
         {
-            return remark == null || remark.trim().isEmpty() ? new JSONObject() : JSON.parseObject(remark);
+            JSONObject profile = remark == null || remark.trim().isEmpty() ? null : JSON.parseObject(remark);
+            return profile == null ? new JSONObject() : profile;
         }
         catch (Exception e)
         {

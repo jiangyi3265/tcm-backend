@@ -1,5 +1,7 @@
 package com.ruoyi.hospital.service.impl;
 
+import com.ruoyi.hospital.util.BookingNameConfirmation;
+
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -767,6 +769,8 @@ public class TcmPatientServiceImpl implements ITcmPatientService
 
     private void mergePatientFields(TcmPatient keepPatient, TcmPatient mergePatient)
     {
+        boolean confirmOrder = BookingNameConfirmation.reversed(keepPatient, mergePatient.getFirstName(),
+                mergePatient.getLastName(), mergePatient.getEmail());
         if (isBlank(keepPatient.getName())) keepPatient.setName(mergePatient.getName());
         if (isBlank(keepPatient.getFirstName())) keepPatient.setFirstName(mergePatient.getFirstName());
         if (isBlank(keepPatient.getLastName())) keepPatient.setLastName(mergePatient.getLastName());
@@ -798,6 +802,7 @@ public class TcmPatientServiceImpl implements ITcmPatientService
             }
         }
         mergeMissingPayload(keepPayload, mergePayload);
+        if (confirmOrder) keepPayload.put(BookingNameConfirmation.KEY, BookingNameConfirmation.fingerprint(keepPatient));
         mergeEmailPayload(keepPayload, keepPatient.getEmail(), mergePatient.getEmail());
         keepPatient.setPayload(keepPayload.toJSONString());
     }
@@ -810,7 +815,7 @@ public class TcmPatientServiceImpl implements ITcmPatientService
         }
         for (String key : source.keySet())
         {
-            if ("intakeToken".equals(key) || "intakeTokenExpires".equals(key)) continue;
+            if ("intakeToken".equals(key) || "intakeTokenExpires".equals(key) || BookingNameConfirmation.KEY.equals(key)) continue;
             Object sourceValue = source.get(key);
             if (!hasMeaningfulValue(sourceValue))
             {
@@ -1031,7 +1036,7 @@ public class TcmPatientServiceImpl implements ITcmPatientService
         {
             String resolvedFirst = hasMeaningfulValue(firstName) ? firstName.trim() : defaultString(patient.getFirstName());
             String resolvedLast = hasMeaningfulValue(lastName) ? lastName.trim() : defaultString(patient.getLastName());
-            String name = (resolvedLast + " " + resolvedFirst).trim();
+            String name = TcmPatient.displayName(resolvedFirst, resolvedLast);
             if (!name.isEmpty())
             {
                 patient.setName(name);

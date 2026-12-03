@@ -377,6 +377,8 @@ class TcmPatientServiceImplTest
 
         Map<String, Object> formData = new LinkedHashMap<>();
         formData.put("chiefComplaint", "肩颈痛");
+        formData.put("firstName", "Avery");
+        formData.put("lastName", "Lane");
         formData.put("drugAllergies", "青霉素");
         formData.put("medicalHistorySelections", Collections.singletonList("高血压 Hypertension"));
         formData.put("currentMedicationSelections", Collections.singletonList("降压药 Antihypertensives"));
@@ -386,6 +388,7 @@ class TcmPatientServiceImplTest
 
         TcmPatient saved = service.saveIntakeFormByToken("intake-token", formData);
 
+        assertEquals("Avery Lane", saved.getName());
         JSONObject payload = JSONObject.parseObject(saved.getPayload());
         assertTrue(payload.getBooleanValue("latestIntakeCompleted"));
         assertEquals("public_intake_form", payload.getString("latestIntakeSource"));

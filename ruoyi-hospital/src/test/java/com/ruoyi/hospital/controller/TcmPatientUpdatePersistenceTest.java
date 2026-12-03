@@ -35,6 +35,7 @@ import com.ruoyi.hospital.service.ITcmAuditLogService;
 import com.ruoyi.hospital.service.ITcmAppointmentService;
 import com.ruoyi.hospital.service.ITcmConsultationService;
 import com.ruoyi.hospital.service.impl.TcmPatientServiceImpl;
+import com.ruoyi.hospital.util.BookingNameConfirmation;
 import com.ruoyi.hospital.utils.PayloadUtils;
 
 /** Real patient endpoint/service/SQL with an isolated in-memory database; no application startup. */
@@ -105,6 +106,16 @@ class TcmPatientUpdatePersistenceTest
     {
         SecurityContextHolder.clearContext();
         if (session != null) session.close();
+    }
+
+    @Test
+    void patientFormCannotGrantItselfAConfirmedBookingAlias()
+    {
+        String key = BookingNameConfirmation.KEY;
+        controller.update("person-a", Map.of(key, "client-value"));
+        assertFalse(JSON.parseObject(mapper.selectTcmPatientById("person-a").getPayload()).containsKey(key));
+        controller.create(Map.of("id", "injected", "name", "Avery Lane", "notes", "keep", key, "client-value"));
+        assertFalse(JSON.parseObject(mapper.selectTcmPatientById("injected").getPayload()).containsKey(key));
     }
 
     @Test

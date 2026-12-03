@@ -1,5 +1,7 @@
 package com.ruoyi.hospital.controller;
 
+import com.ruoyi.hospital.util.BookingNameConfirmation;
+
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,7 +52,7 @@ public class TcmPatientController
             "consentSectionAcknowledgements", "consentSectionKeys", "consentPdfPath", "consentPdfUrl",
             "consentPdfGeneratedAt", "intakeToken", "intakeTokenExpires", "latestIntakeFormData",
             "latestIntakeSubmittedAt", "latestIntakeSource", "latestIntakeCompleted", "latestIntakeAppointmentId",
-            "intakeHistoryAndMedicationSummary");
+            "intakeHistoryAndMedicationSummary", BookingNameConfirmation.KEY);
 
     @Autowired
     private ITcmPatientService patientService;
@@ -103,7 +105,9 @@ public class TcmPatientController
     @PostMapping("")
     public Map<String, Object> create(@RequestBody Map<String, Object> body)
     {
-        TcmPatient patient = PayloadUtils.toPatient(body);
+        Map<String, Object> submitted = new LinkedHashMap<>(body);
+        submitted.remove(BookingNameConfirmation.KEY);
+        TcmPatient patient = PayloadUtils.toPatient(submitted);
         if (!PrivacyUtils.isAdmin()
                 && PrivacyUtils.hasRole("practitioner")
                 && (patient.getPractitionerId() == null || patient.getPractitionerId().trim().isEmpty()))
